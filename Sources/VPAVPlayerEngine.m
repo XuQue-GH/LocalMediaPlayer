@@ -85,14 +85,15 @@
     _avEnded = NO;
 
     [_avItem addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
+    // block 不能强捕获 self：通知中心持有 block、self 又持有 observer token，
+    // 强捕获会成环，dealloc/teardown 永远走不到，连播时每个引擎都泄漏。
+    __weak typeof(self) weakSelf = self;
     _endObserver = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
                                                                     object:_avItem
                                                                      queue:[NSOperationQueue mainQueue]
                                                                 usingBlock:^(NSNotification *note) {
-        [self handleEnded];
+        [weakSelf handleEnded];
     }];
-
-    __weak typeof(self) weakSelf = self;
     _timeObserver = [_avPlayer addPeriodicTimeObserverForInterval:CMTimeMakeWithSeconds(0.2, 600)
                                                            queue:dispatch_get_main_queue()
                                                       usingBlock:^(CMTime time) {
@@ -236,8 +237,9 @@
 
 - (void)stop {
     _avStarted = NO;
-    [_avPlayer pause];
-    [self deactivateAudio];
+    // stop 只在关播放页/切视频时调用，直接 teardown 释放观察者和解码资源；
+    // teardown 各步都判空，可重复调用，dealloc 时再走一遍也安全。
+    [self teardown];
     [self setStatus:VPPlayerStatusIdle];
 }
 
@@ -377,10 +379,14 @@
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if (object == _avItem && [keyPath isEqualToString:@"status"]) {
-        AVPlayerItemStatus itemStatus = _avItem.status;
+        // 先捕获触发回调的 item：排队期间 loadURL: 换了新 item 时，
+        // 旧 item 的状态不能套到新视频上（误报失败/误报就绪）。
+        AVPlayerItem *item = object;
+        AVPlayerItemStatus itemStatus = item.status;
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (item != self->_avItem) { return; }
             if (itemStatus == AVPlayerItemStatusFailed) {
-                VPLogLine(@"Player", @"AV 失败 %@", _avItem.error.localizedDescription ?: @"?");
+                VPLogLine(@"Player", @"AV 失败 %@", item.error.localizedDescription ?: @"?");
                 [self setStatus:VPPlayerStatusFailed];
             } else if (itemStatus == AVPlayerItemStatusReadyToPlay) {
                 [self refreshVideoSize];

@@ -30,41 +30,47 @@
 - (void)clearCache;
 @end
 
-// 640×640 的预览帧解码后每张约 1.6 MB；限制 30 张，最坏约 48 MB。
-// 拖动只需要当前时间附近几秒的帧，没必要把整条视频都留在内存里。
+// 384×384 的预览帧解码后每张约 0.6 MB（气泡显示宽只有 184pt，384 足够清晰）；
+// 限制 30 张，最坏约 18 MB。拖动只需要当前时间附近几秒的帧，没必要把整条视频都留在内存里。
 static const NSUInteger kVPPreviewCacheLimit = 30;
+static const CGFloat kVPPreviewMaxSize = 384;
 
 @implementation VPPreviewGenerator
 
 - (instancetype)initWithURL:(NSURL *)url {
+    // 兜底路径：自己同步读轨道算 usesVLC/宽高比。播放页走下面的预检版，不在主线程读。
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+    AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    CGFloat ratio = 0;
+    if (track) {
+        CGSize natural = track.naturalSize;
+        CGRect rect = CGRectApplyAffineTransform(CGRectMake(0, 0, natural.width, natural.height),
+                                                 track.preferredTransform);
+        CGFloat w = fabs(rect.size.width);
+        CGFloat h = fabs(rect.size.height);
+        if (w >= 1 && h >= 1) { ratio = w / h; }
+    }
+    return [self initWithURL:url usesVLC:(track == nil) aspectRatio:ratio];
+}
+
+- (instancetype)initWithURL:(NSURL *)url usesVLC:(BOOL)usesVLC aspectRatio:(CGFloat)aspectRatio {
     self = [super init];
     if (self) {
         _url = url;
-        _asset = [AVURLAsset URLAssetWithURL:url options:nil];
-        _usesVLC = ([_asset tracksWithMediaType:AVMediaTypeVideo].count == 0);
+        _usesVLC = usesVLC;
         if (!_usesVLC) {
+            _asset = [AVURLAsset URLAssetWithURL:url options:nil];
             _generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:_asset];
             _generator.appliesPreferredTrackTransform = YES;
-            _generator.maximumSize = CGSizeMake(640, 640);
+            _generator.maximumSize = CGSizeMake(kVPPreviewMaxSize, kVPPreviewMaxSize);
             _generator.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(0.25, 600);
             _generator.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(0.25, 600);
         }
         _cache = [NSMutableDictionary dictionary];
         _cacheKeys = [NSMutableArray array];
-        _aspectRatio = [self computeAspectRatio];
+        _aspectRatio = aspectRatio > 0 ? aspectRatio : 16.0 / 9.0;
     }
     return self;
-}
-
-- (CGFloat)computeAspectRatio {
-    AVAssetTrack *track = [self.asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
-    if (!track) { return 16.0 / 9.0; }
-    CGSize natural = track.naturalSize;
-    CGRect rect = CGRectApplyAffineTransform(CGRectMake(0, 0, natural.width, natural.height), track.preferredTransform);
-    CGFloat w = fabs(rect.size.width);
-    CGFloat h = fabs(rect.size.height);
-    if (w < 1 || h < 1) { return 16.0 / 9.0; }
-    return w / h;
 }
 
 /// 按插入顺序淘汰旧帧，避免整表清空导致拖动时刚看过的位置又变黑。
@@ -117,7 +123,7 @@ static const NSUInteger kVPPreviewCacheLimit = 30;
     return best;
 }
 
-/// MKV 这类只能靠 VLC 取帧的文件，进播放页后先在后台把整条进度铺一遍（1 秒一帧，最多 120 帧），
+/// MKV 这类只能靠 VLC 取帧的文件，进播放页后先在后台把整条进度铺一遍，
 /// 拖动时优先命中附近已解好的帧，体感就不再是一格一格等。
 - (void)noteUserInteraction {
     self.lastInteraction = [NSDate date];
@@ -125,21 +131,24 @@ static const NSUInteger kVPPreviewCacheLimit = 30;
 
 - (void)prefetchFramesForDuration:(double)duration fromTime:(double)current {
     if (!self.usesVLC || duration <= 0.5) { return; }
-    // 一秒一帧，最多 120 帧；从当前播放位置向两边扩散，手最容易拖到的地方先铺好
-    NSInteger maxFrames = 120;
-    NSInteger total = (NSInteger)floor(duration);
-    if (total > maxFrames) { total = maxFrames; }
-    NSMutableArray<NSNumber *> *targets = [NSMutableArray array];
-    NSInteger center = (NSInteger)llround(MIN(MAX(current, 0.5), duration - 0.5));
-    [targets addObject:@((double)center)];
-    for (NSInteger offset = 1; targets.count < (NSUInteger)total; offset++) {
-        BOOL added = NO;
-        NSInteger right = center + offset;
-        NSInteger left = center - offset;
-        if (right <= (NSInteger)duration - 1) { [targets addObject:@((double)right)]; added = YES; }
-        if (left >= 1 && targets.count < (NSUInteger)total) { [targets addObject:@((double)left)]; added = YES; }
-        if (!added) { break; }
+    // 铺帧数与缓存上限对齐（30 帧），按时长等距分布：以前铺 120 帧、缓存只留 30，
+    // 前 90 帧解完就被淘汰，纯属白解还和主解码抢 CPU。短视频按 1 秒一帧封顶。
+    // 顺序仍从当前播放位置向两边扩散，手最容易拖到的地方先铺好。
+    NSInteger total = MIN((NSInteger)kVPPreviewCacheLimit, (NSInteger)floor(duration));
+    if (total < 1) { total = 1; }
+    NSMutableArray<NSNumber *> *targets = [NSMutableArray arrayWithCapacity:(NSUInteger)total];
+    for (NSInteger i = 0; i < total; i++) {
+        double t = (i + 0.5) * duration / (double)total;
+        [targets addObject:@(MIN(MAX(t, 0.5), duration - 0.5))];
     }
+    double center = MIN(MAX(current, 0.0), duration);
+    [targets sortUsingComparator:^NSComparisonResult(id a, id b) {
+        double da = fabs([a doubleValue] - center);
+        double db = fabs([b doubleValue] - center);
+        if (da < db) { return NSOrderedAscending; }
+        if (da > db) { return NSOrderedDescending; }
+        return NSOrderedSame;
+    }];
     self.prefetchQueue = targets;
     [self pumpPrefetch];
 }
@@ -161,7 +170,6 @@ static const NSUInteger kVPPreviewCacheLimit = 30;
         [self pumpPrefetch];
         return;
     }
-    VPLogLine(@"Preview", @"后台铺帧 %.1fs", target.doubleValue);
     [self startVLCGenerationForSeconds:target.doubleValue];
 }
 
@@ -248,8 +256,8 @@ static const NSUInteger kVPPreviewCacheLimit = 30;
     self.generationKey = (NSInteger)llround(seconds * 2.0);
     VLCMedia *media = [VLCMedia mediaWithURL:self.url];
     VLCMediaThumbnailer *thumbnailer = [VLCMediaThumbnailer thumbnailerWithMedia:media andDelegate:self];
-    thumbnailer.thumbnailWidth = 640;
-    thumbnailer.thumbnailHeight = 640;
+    thumbnailer.thumbnailWidth = kVPPreviewMaxSize;
+    thumbnailer.thumbnailHeight = kVPPreviewMaxSize;
     thumbnailer.snapshotPosition = (float)MIN(MAX(seconds / self.duration, 0.0), 0.995);
     self.activeThumbnailer = thumbnailer;
     self.activeThumbnailEpoch = self.generationEpoch;
@@ -317,6 +325,7 @@ static const NSUInteger kVPPreviewCacheLimit = 30;
 - (void)logAssetInfoOnce {
     if (self.loggedAssetInfo) { return; }
     self.loggedAssetInfo = YES;
+    if (self.usesVLC) { return; } // VLC 路径没有 asset，也别为打日志同步读轨道
 
     AVAssetTrack *track = [self.asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
     if (!track) {

@@ -133,6 +133,8 @@ static UIImage *VPImageThumbnailForURL(NSURL *url, CGFloat maxPixel) {
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *thumbCache;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *durationCache;
 @property (nonatomic, strong) NSMutableSet<NSString *> *activeDurationProbes;
+@property (nonatomic, strong) NSMutableArray<VPVideoItem *> *pendingDurationProbes;
+@property (nonatomic) BOOL durationSaveScheduled;
 @property (nonatomic, strong) NSURL *thumbFolderURL;
 @property (nonatomic, strong) dispatch_queue_t workQueue;
 @property (nonatomic, strong) NSMutableSet<VPVLCThumbnailRequest *> *activeThumbRequests;
@@ -166,6 +168,7 @@ static UIImage *VPImageThumbnailForURL(NSURL *url, CGFloat maxPixel) {
         _thumbCache.countLimit = 120;
         _durationCache = [NSMutableDictionary dictionary];
         _activeDurationProbes = [NSMutableSet set];
+        _pendingDurationProbes = [NSMutableArray array];
         _workQueue = dispatch_queue_create("com.personal.videoplayer.library", DISPATCH_QUEUE_SERIAL);
         _activeThumbRequests = [NSMutableSet set];
         _reloadGeneration = 0;
@@ -315,8 +318,20 @@ static UIImage *VPImageThumbnailForURL(NSURL *url, CGFloat maxPixel) {
         item.duration = cached.doubleValue;
         return;
     }
-    // 页面每次出现都会 reload；同一个文件已有在途解析时不要再开一份。
+    // 页面每次出现都会 reload；同一个文件已有在途/排队解析时不要再开一份。
     if ([self.activeDurationProbes containsObject:key]) { return; }
+    for (VPVideoItem *pending in self.pendingDurationProbes) {
+        if ([pending.url.path isEqualToString:item.url.path]) { return; }
+    }
+    // 限并发 4 个：首次导入几百个视频时不要瞬间起几百个 AVAsset 加载。
+    if (self.activeDurationProbes.count >= 4) {
+        [self.pendingDurationProbes addObject:item];
+        return;
+    }
+    [self startDurationProbeForItem:item key:key];
+}
+
+- (void)startDurationProbeForItem:(VPVideoItem *)item key:(NSString *)key {
     [self.activeDurationProbes addObject:key];
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:item.url options:nil];
@@ -351,13 +366,33 @@ static UIImage *VPImageThumbnailForURL(NSURL *url, CGFloat maxPixel) {
 /// 解析完成统一回主线程收尾：更新当前列表里同 URL 的对象，避免 reload 换了新对象后通知落到旧对象上。
 - (void)finishDurationProbeForKey:(NSString *)key url:(NSURL *)url seconds:(double)seconds {
     [self.activeDurationProbes removeObject:key];
+    // 空出一个名额就推进排队中的探测（无论这次成败都要推进，别让队列卡死）
+    while (self.activeDurationProbes.count < 4 && self.pendingDurationProbes.count > 0) {
+        VPVideoItem *next = self.pendingDurationProbes.firstObject;
+        [self.pendingDurationProbes removeObjectAtIndex:0];
+        [self probeDurationForItem:next];
+    }
     if (!isfinite(seconds) || seconds <= 0) { return; }
     VPVideoItem *current = [self itemWithURL:url];
     if (!current) { return; }
     current.duration = seconds;
     self.durationCache[key] = @(seconds);
-    [self saveDurationCache];
+    [self scheduleSaveDurationCache];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"VPLibraryItemUpdated" object:current];
+}
+
+/// 落盘防抖：批量探测时每完成一个就全量写一遍 plist 太浪费，合并 1 秒内的多次保存。
+- (void)scheduleSaveDurationCache {
+    if (self.durationSaveScheduled) { return; }
+    self.durationSaveScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) { return; }
+        self2.durationSaveScheduled = NO;
+        [self2 saveDurationCache];
+    });
 }
 
 - (NSString *)cacheKeyForURL:(NSURL *)url {
@@ -641,7 +676,9 @@ static BOOL VPRenameFail(NSString **errorText, NSString *reason) {
 #pragma mark - 缩略图
 
 - (NSString *)thumbKeyForItem:(VPVideoItem *)item {
-    NSData *data = [item.url.lastPathComponent dataUsingEncoding:NSUTF8StringEncoding];
+    // 键带上大小+修改时间（同 cacheKeyForURL）：同名文件换了内容不会再命中旧封面。
+    // 从 URL 现算而不是用 item 字段，保证重命名迁移时 probe 对象（只有 url）算出的键一致。
+    NSData *data = [[self cacheKeyForURL:item.url] dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char digest[CC_MD5_DIGEST_LENGTH];
     CC_MD5(data.bytes, (CC_LONG)data.length, digest);
     NSMutableString *hex = [NSMutableString string];

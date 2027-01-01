@@ -288,7 +288,9 @@ void VPLogLine(NSString *category, NSString *format, ...) {
     VPWriteBytes(utf8, strlen(utf8));
     pthread_mutex_unlock(&gLogLock);
 
+#ifdef DEBUG
     NSLog(@"[%@] %@", category, message);
+#endif
 }
 
 void VPLogFlush(void) {
@@ -356,6 +358,8 @@ NSURL *VPLogExportURL(void) {
 }
 
 void VPLogClear(void) {
+    // 全程持锁：不然清空时其他线程正在 VPLogLine，可能写进已关闭甚至被复用的 fd。
+    pthread_mutex_lock(&gLogLock);
     if (gLogFD >= 0) {
         close(gLogFD);
         gLogFD = -1;
@@ -365,5 +369,6 @@ void VPLogClear(void) {
 
     NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:gLogPath error:NULL];
     gLogSize = [attributes[NSFileSize] unsignedLongLongValue];
+    pthread_mutex_unlock(&gLogLock);
     VPLogLine(@"Log", @"日志已清空（用户操作）");
 }

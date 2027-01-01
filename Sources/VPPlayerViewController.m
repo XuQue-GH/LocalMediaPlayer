@@ -143,8 +143,8 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     [self addGestures];
     [self registerNotifications];
 
-    self.preview = [[VPPreviewGenerator alloc] initWithURL:self.item.url];
-    self.scrubBar.videoAspectRatio = self.preview.aspectRatio;
+    // 预览生成器在 prepareEngineForItem 的后台预检里一起算好再创建，
+    // 这里不在主线程同步读轨道（MKV/大文件会卡一下）。
     [self loadPreviewPlaceholder];
     [self syncPreviewGeometry];
     VPLogSetContext([NSString stringWithFormat:@"播放 %@", self.item.name]);
@@ -1280,11 +1280,31 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     }];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL useAV = [VPAVPlayerEngine canPlayURL:item.url];
+        // 一次后台读轨道同时算三件事：引擎选型（同 canPlayURL 的判据）、
+        // 预览走不走 VLC、预览宽高比。主线程不再同步读轨道。
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:item.url options:nil];
+        AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
+        BOOL useAV = asset.isPlayable && track != nil;
+        BOOL previewUsesVLC = (track == nil);
+        CGFloat previewAspectRatio = 0;
+        if (track) {
+            CGSize natural = track.naturalSize;
+            CGRect rect = CGRectApplyAffineTransform(CGRectMake(0, 0, natural.width, natural.height),
+                                                     track.preferredTransform);
+            CGFloat w = fabs(rect.size.width);
+            CGFloat h = fabs(rect.size.height);
+            if (w >= 1 && h >= 1) { previewAspectRatio = w / h; }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;
             if (!self || self.engineLoadGeneration != generation) { return; }
             if (![self.item.url.path isEqualToString:item.url.path]) { return; }
+            [self.preview shutdown];
+            self.preview = [[VPPreviewGenerator alloc] initWithURL:item.url
+                                                           usesVLC:previewUsesVLC
+                                                       aspectRatio:previewAspectRatio];
+            self.scrubBar.videoAspectRatio = self.preview.aspectRatio;
+            [self syncPreviewGeometry];
             self.engine = [self makeEngineForItem:item useAVPlayer:useAV];
             [self refreshAllControls];
             [self startEngineIfReady];
@@ -1311,8 +1331,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.titleLabel.text = self.item.name;
 
     [self.preview shutdown];
-    self.preview = [[VPPreviewGenerator alloc] initWithURL:self.item.url];
-    self.scrubBar.videoAspectRatio = self.preview.aspectRatio;
+    self.preview = nil; // 新的在后台预检完成后创建，见 prepareEngineForItem
     [self loadPreviewPlaceholder];
     [self syncPreviewGeometry];
     self.endedOverlay.hidden = YES;

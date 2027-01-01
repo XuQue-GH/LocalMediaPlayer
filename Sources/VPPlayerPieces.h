@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) double duration;
 
 - (instancetype)initWithURL:(NSURL *)url;
+/// 后台预检已算好 usesVLC/宽高比时用这个，init 里不再同步读轨道（主线程不卡）。
+/// aspectRatio 取不到传 0，按 16:9。
+- (instancetype)initWithURL:(NSURL *)url usesVLC:(BOOL)usesVLC aspectRatio:(CGFloat)aspectRatio;
 
 /// completion 一定在主线程回调；取不到帧时 image 为 nil。
 - (void)requestPreviewAtTime:(double)seconds completion:(void (^)(UIImage * _Nullable image))completion;
