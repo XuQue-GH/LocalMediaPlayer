@@ -227,4 +227,4 @@ VLC_FRAMEWORK=/opt/vlc/MobileVLCKit.framework SDK=/path/to/iPhoneOS16.5.sdk bash
 
 ## License
 
-[MIT](LICENSE)
+本项目以 [AGPL-3.0](LICENSE) 协议开源。
