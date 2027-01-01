@@ -1,23 +1,29 @@
-# 视频播放器 1.5.3
+# LocalMediaPlayer 本地媒体播放器
 
-一个本地媒体库与播放器，Objective-C + UIKit 写成，播放内核用 MobileVLCKit 3.3.16.3；播放本身完全离线，投屏调用系统 AirPlay。
-面向 iOS 16.0 及以上，未签名 IPA 通过 TrollStore 安装。
+**iOS 本地媒体库与播放器：视频和图片混排在相册里，影院布局播放，完全离线。Objective-C + UIKit，播放内核 MobileVLCKit，面向 iOS 16.0 及以上。**
 
-- Bundle ID：`com.personal.videoplayer`
-- 桌面名称：视频播放器
-- 版本：1.5.3 (88)
+简体中文 · [English](README.en.md)
+
+[![License](https://img.shields.io/badge/License-AGPL-3.0-blue?style=flat-square)](LICENSE) [![Release](https://img.shields.io/badge/Release-v1.5.3-brightgreen?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases/tag/v1.5.3) [![Platform](https://img.shields.io/badge/Platform-iOS%2016%2B-lightgrey?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases) [![Language](https://img.shields.io/badge/Language-Objective-C-orange?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer)
+
+- Bundle ID：`com.personal.videoplayer` · 桌面名称：视频播放器 · 版本：1.5.3 (88)
 - 网络：除「导入相册」时由系统从 iCloud 下载原片外，App 不自行发起请求、不上传内容、不接统计 / 崩溃 SDK；AirPlay 由系统路由处理，App 不扫描局域网
+
+## 安装 / 下载
+
+到 [Releases](https://github.com/XuQue-GH/LocalMediaPlayer/releases/tag/v1.5.3) 下载未签名 IPA，用 TrollStore 安装。系统要求 iOS 16.0 及以上。
 
 ## 界面预览
 
-<p>
+<p align="center">
   <img src="docs/album.png" width="240" alt="相册首页（界面示意）">
   <img src="docs/player.png" width="240" alt="播放页（界面示意）">
 </p>
 
-（代码绘制的界面示意，非真机截图。）
+<p align="center">代码绘制的界面示意，非真机截图。</p>
 
-## 现在能做什么
+## Features
+
 
 **媒体库 / 相册**
 - 首页是两列 1:1 方形相册网格，不再保留「全部视频」列表；相册卡片的名称和媒体数量叠在封面底部，右上角「···」可重命名/删除
@@ -60,7 +66,7 @@
 - 只写本机 `Library/VPLogs`，不进 iCloud 备份、不上传
 - 单文件超过 1 MB 启动时轮转，保留最近两份
 
-## HIG 落地要点
+## 设计要点
 
 - 固定深色（媒体类 App 允许只做深色），不提供 App 内浅色开关
 - 所有可点区域 ≥ 44×44pt；播放/暂停 62pt
@@ -115,13 +121,13 @@ VLC_FRAMEWORK=/opt/vlc/MobileVLCKit.framework SDK=/path/to/iPhoneOS16.5.sdk bash
 
 输出 `LocalMediaPlayer-1.5.3.ipa`（未签名）。TrollStore 直接安装即可。
 
-## 1.0 没做
+## 暂未实现
 
 - 画中画（VLC 渲染层要换成 AVSampleBufferDisplayLayer 才能接 AVPictureInPictureController）
 - DLNA、网络串流（产品定位是纯离线；AirPlay 投屏已支持 MP4/MOV）
 - A-B 循环、逐帧、GIF 导出、均衡器
 
-## 版本记录
+## 更新记录
 
 - 1.5.3 (88) 黑边模糊背景改为第二层实时画面逐帧跟随，修复过曝
 - 1.5.2 (87) MP4/MOV 背景逐帧实时跟随视频帧率，MKV 每 1 秒抽帧
@@ -224,6 +230,14 @@ VLC_FRAMEWORK=/opt/vlc/MobileVLCKit.framework SDK=/path/to/iPhoneOS16.5.sdk bash
 - 1.0.6 (7) 修进度条小窗预览一直黑屏：取帧改为单任务覆盖最新位置（原来每次拖动都排队、结果全过期），拖动过程中不再清空已有画面；取帧失败与视频轨编码写入日志
 - 1.0.5 (6) 快退/快进按钮换成选定的「胶囊」图标：圆角胶囊描边 + 实心三角 + 数字 5，快进镜像、数字正向
 - 1.0.4 (5) 快退/快进按钮改为自绘「箭头 + 5」图标，和系统的 10/15 秒图标同一观感
+
+## 贡献
+
+欢迎提 Issue 和 PR，见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 致谢
+
+- [MobileVLCKit](https://code.videolan.org/videolan/VLCKit) — 播放内核
 
 ## License
 
