@@ -2,9 +2,9 @@
 
 **iOS 本地媒体库与播放器：视频和图片混排在相册里，影院布局播放，完全离线。Objective-C + UIKit，播放内核 MobileVLCKit，面向 iOS 16.0 及以上。**
 
-简体中文 · [English](README.en.md)
+简体中文 | [English](README.en.md)
 
-[![License](https://img.shields.io/badge/License-AGPL-3.0-blue?style=flat-square)](LICENSE) [![Release](https://img.shields.io/badge/Release-v1.5.3-brightgreen?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases/tag/v1.5.3) [![Platform](https://img.shields.io/badge/Platform-iOS%2016%2B-lightgrey?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases) [![Language](https://img.shields.io/badge/Language-Objective-C-orange?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)](LICENSE) [![Release](https://img.shields.io/badge/Release-v1.5.3-brightgreen?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases/tag/v1.5.3) [![Platform](https://img.shields.io/badge/Platform-iOS%2016%2B-lightgrey?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases) [![Language](https://img.shields.io/badge/Language-Objective--C-orange?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer)
 
 - Bundle ID：`com.personal.videoplayer` · 桌面名称：视频播放器 · 版本：1.5.3 (88)
 - 网络：除「导入相册」时由系统从 iCloud 下载原片外，App 不自行发起请求、不上传内容、不接统计 / 崩溃 SDK；AirPlay 由系统路由处理，App 不扫描局域网

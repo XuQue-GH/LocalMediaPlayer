@@ -2,9 +2,9 @@
 
 **A local media library and player for iOS: videos and photos mixed in albums, cinema-style playback, fully offline. Objective-C + UIKit, powered by MobileVLCKit, for iOS 16.0 and later.**
 
-[简体中文](README.md) · English
+[简体中文](README.md) | English
 
-[![License](https://img.shields.io/badge/License-AGPL-3.0-blue?style=flat-square)](LICENSE) [![Release](https://img.shields.io/badge/Release-v1.5.3-brightgreen?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases/tag/v1.5.3) [![Platform](https://img.shields.io/badge/Platform-iOS%2016%2B-lightgrey?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases) [![Language](https://img.shields.io/badge/Language-Objective-C-orange?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)](LICENSE) [![Release](https://img.shields.io/badge/Release-v1.5.3-brightgreen?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases/tag/v1.5.3) [![Platform](https://img.shields.io/badge/Platform-iOS%2016%2B-lightgrey?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer/releases) [![Language](https://img.shields.io/badge/Language-Objective--C-orange?style=flat-square)](https://github.com/XuQue-GH/LocalMediaPlayer)
 
 ## Download
 
