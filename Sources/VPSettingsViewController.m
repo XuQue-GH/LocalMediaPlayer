@@ -3,14 +3,7 @@
 #import "VPLibrary.h"
 #import "VPLog.h"
 
-typedef NS_ENUM(NSInteger, VPSettingsSwitch) {
-    VPSettingsSwitchAutoNext = 100,
-    VPSettingsSwitchDoubleTap,
-    VPSettingsSwitchLongPress
-};
-
 @interface VPSettingsViewController ()
-@property (nonatomic, strong) UISegmentedControl *fitControl;
 @property (nonatomic, copy) NSString *storageText;
 @end
 
@@ -46,49 +39,30 @@ typedef NS_ENUM(NSInteger, VPSettingsSwitch) {
 
 #pragma mark - 默认值
 
-- (BOOL)boolValueForKey:(NSString *)key defaultValue:(BOOL)defaultValue {
-    NSNumber *value = [[NSUserDefaults standardUserDefaults] objectForKey:key];
-    return value ? value.boolValue : defaultValue;
-}
-
-- (void)setBoolValue:(BOOL)value forKey:(NSString *)key {
-    [[NSUserDefaults standardUserDefaults] setBool:value forKey:key];
-}
-
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 5;
+    return 2;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 1;
-        case 1: return 1;
-        case 2: return 2;
-        case 3: return 1;
-        default: return 3;
+        default: return 2;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case 0: return @"播放";
-        case 1: return @"画面";
-        case 2: return @"手势";
-        case 3: return @"存储";
+        case 0: return @"存储";
         default: return @"关于";
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
-        case 2:
-            return @"单击画面显示或隐藏控件，双击左右两侧后退/前进 5 秒，长按 2 倍速，横向拖动找进度。每个手势都有对应的屏幕按钮。";
-        case 3:
-            return @"视频和图片保存在本机的「文件 › 我的 iPhone › 视频播放器 › Videos / Images」里，卸载 App 会一起删掉。";
-        case 4:
-            return @"除「导入相册」时由系统从 iCloud 下载原片外，App 不发起任何网络请求，不上传任何内容，不申请本地网络权限，不接统计或崩溃上报。";
+        case 0:
+            return @"视频和图片保存在「文件 › 我的 iPhone › 视频播放器 › Videos / Images」里，卸载 App 会一起删掉。";
         default:
             return nil;
     }
@@ -104,79 +78,18 @@ typedef NS_ENUM(NSInteger, VPSettingsSwitch) {
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
     if (indexPath.section == 0) {
-        [self configureSwitchCell:cell title:@"自动播放下一集" tag:VPSettingsSwitchAutoNext
-                          key:@"vp.autoNext" defaultValue:YES];
-    } else if (indexPath.section == 1) {
-        cell.textLabel.text = @"默认画面";
-        self.fitControl = [[UISegmentedControl alloc] initWithItems:@[@"自动", @"适应", @"填充"]];
-        self.fitControl.selectedSegmentIndex = [[NSUserDefaults standardUserDefaults] integerForKey:@"vp.fitMode"];
-        [self.fitControl addTarget:self action:@selector(fitChanged) forControlEvents:UIControlEventValueChanged];
-        self.fitControl.selectedSegmentTintColor = [VPTheme cardRaised];
-        // 分段控件默认只有 32pt 高；放进 44pt 容器，保证整块可点区域达到 HIG 要求。
-        UIView *fitContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 190, 44)];
-        self.fitControl.frame = fitContainer.bounds;
-        self.fitControl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [fitContainer addSubview:self.fitControl];
-        cell.accessoryView = fitContainer;
-    } else if (indexPath.section == 2) {
-        if (indexPath.row == 0) {
-            [self configureSwitchCell:cell title:@"双击左右跳 5 秒" tag:VPSettingsSwitchDoubleTap
-                              key:@"vp.doubleTapEnabled" defaultValue:YES];
-        } else if (indexPath.row == 1) {
-            [self configureSwitchCell:cell title:@"长按 2 倍速" tag:VPSettingsSwitchLongPress
-                              key:@"vp.longPressEnabled" defaultValue:YES];
-        }
-    } else if (indexPath.section == 3) {
         cell.textLabel.text = @"媒体占用";
         cell.detailTextLabel.text = self.storageText ?: @"统计中…";
     } else {
         if (indexPath.row == 0) {
             cell.textLabel.text = @"版本";
             cell.detailTextLabel.text = [self versionText];
-        } else if (indexPath.row == 1) {
+        } else {
             cell.textLabel.text = @"播放引擎";
             cell.detailTextLabel.text = @"MobileVLCKit 3.3.16.3";
-        } else {
-            cell.textLabel.text = @"网络";
-            cell.detailTextLabel.text = @"仅导入时联网";
-            cell.detailTextLabel.textColor = [UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0];
         }
     }
     return cell;
-}
-
-- (void)configureSwitchCell:(UITableViewCell *)cell title:(NSString *)title tag:(VPSettingsSwitch)tag key:(NSString *)key defaultValue:(BOOL)defaultValue {
-    cell.textLabel.text = title;
-    UISwitch *toggle = [[UISwitch alloc] init];
-    toggle.onTintColor = [VPTheme accent];
-    toggle.on = [self boolValueForKey:key defaultValue:defaultValue];
-    toggle.tag = tag;
-    [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle;
-}
-
-#pragma mark - 交互
-
-- (void)switchChanged:(UISwitch *)toggle {
-    switch (toggle.tag) {
-        case VPSettingsSwitchAutoNext:
-            [self setBoolValue:toggle.on forKey:@"vp.autoNext"];
-            break;
-        case VPSettingsSwitchDoubleTap:
-            [self setBoolValue:toggle.on forKey:@"vp.doubleTapEnabled"];
-            break;
-        case VPSettingsSwitchLongPress:
-            [self setBoolValue:toggle.on forKey:@"vp.longPressEnabled"];
-            break;
-        default:
-            break;
-    }
-    VPLogLine(@"Settings", @"开关 %ld = %@", (long)toggle.tag, toggle.on ? @"开" : @"关");
-}
-
-- (void)fitChanged {
-    [[NSUserDefaults standardUserDefaults] setInteger:self.fitControl.selectedSegmentIndex forKey:@"vp.fitMode"];
-    VPLogLine(@"Settings", @"默认画面 = %ld", (long)self.fitControl.selectedSegmentIndex);
 }
 
 #pragma mark - 信息
@@ -209,7 +122,7 @@ typedef NS_ENUM(NSInteger, VPSettingsSwitch) {
         NSString *text = [NSString stringWithFormat:@"%llu 个项目 · %@", (unsigned long long)files.count, VPFileSize((long long)total)];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.storageText = text;
-            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
         });
     });
 }

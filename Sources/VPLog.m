@@ -318,7 +318,7 @@ NSString *VPLogFullText(void) {
     [result appendFormat:@"导出时间：%@\n", [NSDateFormatter localizedStringFromDate:[NSDate date]
                                                                       dateStyle:NSDateFormatterMediumStyle
                                                                       timeStyle:NSDateFormatterMediumStyle]];
-    [result appendString:@"说明：只记录操作与错误，不包含视频内容；文件只在本机。\n"];
+    [result appendString:@"说明：只记录操作与错误，不包含视频内容。\n"];
     [result appendString:@"\n===== 上一次 =====\n"];
 
     NSString *previous = VPReadLog(gLogPreviousPath);

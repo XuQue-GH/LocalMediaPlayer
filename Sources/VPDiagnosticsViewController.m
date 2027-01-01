@@ -16,7 +16,7 @@
 
     UILabel *explain = [[UILabel alloc] init];
     explain.translatesAutoresizingMaskIntoConstraints = NO;
-    explain.text = @"真机出问题时，点「复制日志」，把复制到的内容贴到聊天里发给开发者就行。\n日志只写在这台手机上，不会上传，也不包含视频画面。";
+    explain.text = @"真机出问题时，点「复制日志」，把复制到的内容贴到聊天里发给开发者就行。\n日志不包含视频画面，但包含文件名和相册名，发送前请确认。";
     explain.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     explain.textColor = [VPTheme secondaryLabel];
     explain.numberOfLines = 0;
@@ -120,21 +120,31 @@
 }
 
 - (void)refresh {
-    self.summaryLabel.text = VPLogSummaryText();
-    NSString *text = VPLogFullText();
-    if (text.length > 24000) {
-        text = [@"（只显示末尾部分，完整内容请点「复制全部日志」）\n\n"
-                stringByAppendingString:[text substringFromIndex:text.length - 24000]];
-    }
-    self.textView.text = text;
-    if (text.length > 0) {
-        NSRange tail = NSMakeRange(text.length - 1, 1);
-        [self.textView scrollRangeToVisible:tail];
-    }
+    // 日志最大约 5MB，读文件放后台，避免诊断页自己卡顿。
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *summary = VPLogSummaryText();
+        NSString *text = VPLogFullText();
+        if (text.length > 24000) {
+            text = [@"（只显示末尾部分，完整内容请点「复制全部日志」）\n\n"
+                    stringByAppendingString:[text substringFromIndex:text.length - 24000]];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) { return; }
+            self.summaryLabel.text = summary;
+            self.textView.text = text;
+            if (text.length > 0) {
+                [self.textView scrollRangeToVisible:NSMakeRange(text.length - 1, 1)];
+            }
+        });
+    });
 }
 
 - (void)copyTapped {
     UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
+    // 复制需要同步拿到文本；日志读取已优化为只读末尾部分时再改异步，
+    // 这里保持同步保证粘贴内容完整。
     pasteboard.string = VPLogFullText();
     VPLogLine(@"Log", @"日志已复制到剪贴板");
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已复制"
@@ -164,7 +174,7 @@
 
 - (void)clearTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清空日志？"
-                                                                   message:@"会删掉本机上的全部日志记录，不影响媒体文件。"
+                                                                   message:@"会删掉全部日志记录，不影响媒体文件。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         VPLogClear();

@@ -52,9 +52,9 @@
 + (CAGradientLayer *)bottomScrim {
     CAGradientLayer *layer = [CAGradientLayer layer];
     layer.colors = @[(__bridge id)[UIColor colorWithWhite:0 alpha:0].CGColor,
-                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.55].CGColor,
-                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.92].CGColor];
-    layer.locations = @[@0.0, @0.45, @1.0];
+                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.42].CGColor,
+                     (__bridge id)[UIColor colorWithWhite:0 alpha:0.78].CGColor];
+    layer.locations = @[@0.0, @0.28, @1.0];
     layer.startPoint = CGPointMake(0.5, 0.0);
     layer.endPoint = CGPointMake(0.5, 1.0);
     return layer;

@@ -26,6 +26,11 @@
         }
     }
     _videoKeys = [keys copy];
+    id coverKey = dictionary[@"coverKey"];
+    _coverKey = ([coverKey isKindOfClass:[NSString class]] && [coverKey length] > 0)
+        ? [(NSString *)coverKey copy] : nil;
+    id coverTime = dictionary[@"coverTime"];
+    _coverTime = [coverTime isKindOfClass:[NSNumber class]] ? [coverTime doubleValue] : -1;
     _createdAt = (NSDate *)createdAt ?: [NSDate date];
     return self;
 }
@@ -36,12 +41,17 @@
 }
 
 - (NSDictionary *)dictionaryRepresentation {
-    return @{
+    NSMutableDictionary *dict = [@{
         @"id": self.albumID,
         @"name": self.name,
         @"videoKeys": self.videoKeys,
         @"createdAt": self.createdAt
-    };
+    } mutableCopy];
+    if (self.coverKey) {
+        dict[@"coverKey"] = self.coverKey;
+        dict[@"coverTime"] = @(self.coverTime);
+    }
+    return [dict copy];
 }
 
 @end

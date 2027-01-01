@@ -362,6 +362,8 @@ static NSString *VPStatusName(VPPlayerStatus status) {
     }
 }
 
+- (BOOL)attachBackgroundView:(UIView *)view { return NO; }
+
 - (void)applyFitMode {
     UIView *view = _drawableView;
     CGSize size = _player.videoSize;

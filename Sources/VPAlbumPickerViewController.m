@@ -155,7 +155,7 @@
 
 - (void)createAlbumTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"新建相册"
-                                                                   message:@"给相册起个名字，相册只保存在本机。"
+                                                                   message:@"给相册起个名字。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"例如：旅行、家人";

@@ -332,7 +332,7 @@ static UIImage *VPImageForViewing(NSURL *url) {
     VPVideoItem *item = [self currentItem];
     if (!item) { return; }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除这张图片？"
-                                                                   message:[NSString stringWithFormat:@"「%@」会从本机彻底删除，不能恢复。", item.name]
+                                                                   message:[NSString stringWithFormat:@"「%@」会被彻底删除，不能恢复。", item.name]
                                                             preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {

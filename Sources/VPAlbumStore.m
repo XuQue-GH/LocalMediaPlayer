@@ -353,13 +353,21 @@ static const NSInteger VPAlbumNameMaxLength = 40;
     if (![album.videoKeys containsObject:videoKey]) { return YES; }
 
     NSArray<NSString *> *oldKeys = album.videoKeys;
+    NSString *oldCoverKey = album.coverKey;
+    double oldCoverTime = album.coverTime;
     NSMutableArray<NSString *> *keys = [oldKeys mutableCopy];
     [keys removeObject:videoKey];
     album.videoKeys = [keys copy];
+    if ([album.coverKey isEqualToString:videoKey]) {
+        album.coverKey = nil;
+        album.coverTime = -1;
+    }
 
     NSString *saveError = nil;
     if (![self saveAlbumsWithErrorText:&saveError]) {
         album.videoKeys = oldKeys;
+        album.coverKey = oldCoverKey;
+        album.coverTime = oldCoverTime;
         if (errorText) { *errorText = saveError ?: @"相册保存失败，请稍后再试。"; }
         return NO;
     }
@@ -395,6 +403,37 @@ static const NSInteger VPAlbumNameMaxLength = 40;
     return result;
 }
 
+- (BOOL)setCoverKey:(nullable NSString *)coverKey
+          coverTime:(double)coverTime
+         forAlbumID:(NSString *)albumID
+          errorText:(NSString * _Nullable * _Nullable)errorText {
+    VPAlbum *album = [self albumWithID:albumID];
+    if (!album) {
+        if (errorText) { *errorText = @"相册不存在。"; }
+        return NO;
+    }
+    if (coverKey && ![album.videoKeys containsObject:coverKey]) {
+        if (errorText) { *errorText = @"这个文件不在相册里，没法设为封面。"; }
+        return NO;
+    }
+    NSString *oldKey = album.coverKey;
+    double oldTime = album.coverTime;
+    album.coverKey = coverKey;
+    album.coverTime = coverKey ? coverTime : -1;
+    NSString *saveError = nil;
+    if (![self saveAlbumsWithErrorText:&saveError]) {
+        album.coverKey = oldKey;
+        album.coverTime = oldTime;
+        if (errorText) { *errorText = saveError ?: @"相册保存失败，请稍后再试。"; }
+        return NO;
+    }
+    VPLogLine(@"Albums", @"相册「%@」封面%@", album.name,
+              coverKey ? [NSString stringWithFormat:@"设为 %@（%.1f 秒）", coverKey, coverTime]
+                       : @"恢复自动");
+    [[NSNotificationCenter defaultCenter] postNotificationName:VPAlbumStoreDidChangeNotification object:self];
+    return YES;
+}
+
 - (BOOL)videoDidRenameFromKey:(NSString *)oldKey
                         toKey:(NSString *)newKey
                     errorText:(NSString * _Nullable * _Nullable)errorText {
@@ -403,14 +442,20 @@ static const NSInteger VPAlbumNameMaxLength = 40;
 
     NSMutableArray<VPAlbum *> *changedAlbums = [NSMutableArray array];
     NSMutableArray<NSArray<NSString *> *> *oldKeysList = [NSMutableArray array];
+    NSMutableArray *oldCoverKeys = [NSMutableArray array];
     for (VPAlbum *album in self.mutableAlbums) {
         NSUInteger index = [album.videoKeys indexOfObject:oldKey];
-        if (index == NSNotFound) { continue; }
+        BOOL coverChanged = [album.coverKey isEqualToString:oldKey];
+        if (index == NSNotFound && !coverChanged) { continue; }
         [changedAlbums addObject:album];
         [oldKeysList addObject:album.videoKeys];
-        NSMutableArray<NSString *> *keys = [album.videoKeys mutableCopy];
-        keys[index] = newKey;
-        album.videoKeys = [keys copy];
+        [oldCoverKeys addObject:album.coverKey ?: [NSNull null]];
+        if (index != NSNotFound) {
+            NSMutableArray<NSString *> *keys = [album.videoKeys mutableCopy];
+            keys[index] = newKey;
+            album.videoKeys = [keys copy];
+        }
+        if (coverChanged) { album.coverKey = newKey; }
     }
     if (changedAlbums.count == 0) { return YES; }
 
@@ -418,6 +463,8 @@ static const NSInteger VPAlbumNameMaxLength = 40;
     if (![self saveAlbumsWithErrorText:&saveError]) {
         for (NSUInteger i = 0; i < changedAlbums.count; i++) {
             changedAlbums[i].videoKeys = oldKeysList[i];
+            id oldCover = oldCoverKeys[i];
+            changedAlbums[i].coverKey = [oldCover isKindOfClass:[NSString class]] ? oldCover : nil;
         }
         VPLogLine(@"Albums", @"视频改名后同步相册失败，已回滚：%@", saveError ?: @"未知错误");
         if (errorText) { *errorText = saveError ?: @"相册保存失败，请稍后再试。"; }
@@ -434,13 +481,22 @@ static const NSInteger VPAlbumNameMaxLength = 40;
 
     NSMutableArray<VPAlbum *> *changedAlbums = [NSMutableArray array];
     NSMutableArray<NSArray<NSString *> *> *oldKeysList = [NSMutableArray array];
+    NSMutableArray *oldCoverKeys = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *oldCoverTimes = [NSMutableArray array];
     for (VPAlbum *album in self.mutableAlbums) {
-        if (![album.videoKeys containsObject:videoKey]) { continue; }
+        BOOL coverChanged = [album.coverKey isEqualToString:videoKey];
+        if (![album.videoKeys containsObject:videoKey] && !coverChanged) { continue; }
         [changedAlbums addObject:album];
         [oldKeysList addObject:album.videoKeys];
+        [oldCoverKeys addObject:album.coverKey ?: [NSNull null]];
+        [oldCoverTimes addObject:@(album.coverTime)];
         NSMutableArray<NSString *> *keys = [album.videoKeys mutableCopy];
         [keys removeObject:videoKey];
         album.videoKeys = [keys copy];
+        if (coverChanged) {
+            album.coverKey = nil;
+            album.coverTime = -1;
+        }
     }
     if (changedAlbums.count == 0) { return YES; }
 
@@ -448,6 +504,9 @@ static const NSInteger VPAlbumNameMaxLength = 40;
     if (![self saveAlbumsWithErrorText:&saveError]) {
         for (NSUInteger i = 0; i < changedAlbums.count; i++) {
             changedAlbums[i].videoKeys = oldKeysList[i];
+            id oldCover = oldCoverKeys[i];
+            changedAlbums[i].coverKey = [oldCover isKindOfClass:[NSString class]] ? oldCover : nil;
+            changedAlbums[i].coverTime = oldCoverTimes[i].doubleValue;
         }
         VPLogLine(@"Albums", @"视频删除后同步相册失败，已回滚：%@", saveError ?: @"未知错误");
         if (errorText) { *errorText = saveError ?: @"相册保存失败，请稍后再试。"; }

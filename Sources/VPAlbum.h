@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, readonly) NSString *albumID;
 @property (nonatomic, copy, readonly) NSString *name;
 @property (nonatomic, copy) NSArray<NSString *> *videoKeys;
+/// 用户自选封面：来源文件名，nil 表示自动封面（最新一个）。
+@property (nonatomic, copy, nullable) NSString *coverKey;
+/// 封面取自视频的第几秒；图片或自动封面为 -1。
+@property (nonatomic) double coverTime;
 @property (nonatomic, strong, readonly) NSDate *createdAt;
 
 - (instancetype)init NS_UNAVAILABLE;

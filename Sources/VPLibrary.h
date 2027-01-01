@@ -58,9 +58,28 @@ typedef NS_ENUM(NSInteger, VPMediaKind) {
 - (BOOL)renameItem:(VPVideoItem *)item toBaseName:(NSString *)baseName error:(NSString * _Nullable * _Nullable)errorText;
 
 /// 缩略图：命中缓存立刻回调，否则后台生成一次并写盘。
+/// 同一文件的并发请求会合并成一次生成，全部回调都在主线程。
 - (void)thumbnailForItem:(VPVideoItem *)item completion:(void (^)(UIImage * _Nullable image))completion;
 
+/// 提前把这些文件的缩略图读进缓存（滚动预取用）。已缓存或正在生成的自动跳过；
+/// 在途请求太多时预取会被丢弃，优先保证可见 cell。
+- (void)prefetchThumbnailsForItems:(NSArray<VPVideoItem *> *)items;
+
+/// 取消这些文件的预取（滑走时调用）。已有可见 cell 在等的请求不受影响。
+- (void)cancelPrefetchThumbnailsForItems:(NSArray<VPVideoItem *> *)items;
+
 - (nullable VPVideoItem *)itemWithURL:(NSURL *)url;
+
+/// 取视频某一秒的帧（选封面用）。completion 在主线程，取不到为 nil。
+- (void)frameImageForItem:(VPVideoItem *)item
+                   atTime:(double)seconds
+               completion:(void (^)(UIImage * _Nullable image))completion;
+
+/// 相册自选封面图的存取（按 albumID 存一份 JPEG）。
+- (void)saveCoverImage:(UIImage *)image forAlbumID:(NSString *)albumID;
+- (void)removeCoverImageForAlbumID:(NSString *)albumID;
+- (void)coverImageForAlbumID:(NSString *)albumID
+                  completion:(void (^)(UIImage * _Nullable image))completion;
 
 @end
 

@@ -138,6 +138,15 @@ static UIImage *VPImageThumbnailForURL(NSURL *url, CGFloat maxPixel) {
 @property (nonatomic, strong) NSURL *thumbFolderURL;
 @property (nonatomic, strong) dispatch_queue_t workQueue;
 @property (nonatomic, strong) NSMutableSet<VPVLCThumbnailRequest *> *activeThumbRequests;
+/// 正在生成的缩略图：键 -> 等待回调列表。只在主线程读写。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *pendingThumbCompletions;
+/// 生成失败的缩略图键 -> 失败时间，60 秒内不重试，避免坏文件反复解码；
+/// 过期后可重试，瞬时失败（超时/导入中）不会整场没图。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *failedThumbKeys;
+@property (nonatomic, strong) NSCache<NSString *, UIImage *> *coverCache;
+/// VLC 缩略图并发上限与等待队列（主线程读写）。
+@property (nonatomic) NSInteger activeVLCThumbCount;
+@property (nonatomic, strong) NSMutableArray<void (^)(void)> *pendingVLCThumbStarts;
 @property (nonatomic) NSInteger reloadGeneration;
 @property (nonatomic, strong) NSMutableArray<void (^)(void)> *pendingReloadCompletions;
 
@@ -171,6 +180,11 @@ static UIImage *VPImageThumbnailForURL(NSURL *url, CGFloat maxPixel) {
         _pendingDurationProbes = [NSMutableArray array];
         _workQueue = dispatch_queue_create("com.personal.videoplayer.library", DISPATCH_QUEUE_SERIAL);
         _activeThumbRequests = [NSMutableSet set];
+        _pendingThumbCompletions = [NSMutableDictionary dictionary];
+        _failedThumbKeys = [NSMutableDictionary dictionary];
+        _coverCache = [[NSCache alloc] init];
+        _coverCache.countLimit = 60;
+        _pendingVLCThumbStarts = [NSMutableArray array];
         _reloadGeneration = 0;
         _pendingReloadCompletions = [NSMutableArray array];
 
@@ -677,8 +691,17 @@ static BOOL VPRenameFail(NSString **errorText, NSString *reason) {
 
 - (NSString *)thumbKeyForItem:(VPVideoItem *)item {
     // 键带上大小+修改时间（同 cacheKeyForURL）：同名文件换了内容不会再命中旧封面。
-    // 从 URL 现算而不是用 item 字段，保证重命名迁移时 probe 对象（只有 url）算出的键一致。
-    NSData *data = [[self cacheKeyForURL:item.url] dataUsingEncoding:NSUTF8StringEncoding];
+    // item 自带 byteCount/modifiedAt 时直接用，避免滚动时在主线程反复 stat 文件；
+    // 只有 url 的 probe 对象（重命名迁移）才现算，保证两边算出的键一致。
+    NSString *rawKey = nil;
+    if (item.byteCount > 0 && item.modifiedAt) {
+        rawKey = [NSString stringWithFormat:@"%@|%lld|%.0f",
+                  item.url.lastPathComponent, item.byteCount,
+                  item.modifiedAt.timeIntervalSince1970];
+    } else {
+        rawKey = [self cacheKeyForURL:item.url];
+    }
+    NSData *data = [rawKey dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char digest[CC_MD5_DIGEST_LENGTH];
     CC_MD5(data.bytes, (CC_LONG)data.length, digest);
     NSMutableString *hex = [NSMutableString string];
@@ -689,52 +712,137 @@ static BOOL VPRenameFail(NSString **errorText, NSString *reason) {
 }
 
 - (NSURL *)thumbURLForItem:(VPVideoItem *)item {
-    return [self.thumbFolderURL URLByAppendingPathComponent:[self thumbKeyForItem:item] isDirectory:NO];
+    return [self thumbURLForKey:[self thumbKeyForItem:item]];
+}
+
+- (NSURL *)thumbURLForKey:(NSString *)key {
+    return [self.thumbFolderURL URLByAppendingPathComponent:key isDirectory:NO];
+}
+
+- (void)prefetchThumbnailsForItems:(NSArray<VPVideoItem *> *)items {
+    for (VPVideoItem *item in items) {
+        // 在途太多就丢弃预取：快速滚动时不让预取堵住可见 cell 的请求。
+        if (self.pendingThumbCompletions.count >= 10) { return; }
+        [self thumbnailForItem:item prefetch:YES completion:^(UIImage *image) {}];
+    }
+}
+
+- (void)cancelPrefetchThumbnailsForItems:(NSArray<VPVideoItem *> *)items {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self cancelPrefetchThumbnailsForItems:items];
+        });
+        return;
+    }
+    for (VPVideoItem *item in items) {
+        NSString *key = [self thumbKeyForItem:item];
+        NSMutableDictionary *entry = self.pendingThumbCompletions[key];
+        // 只有纯预取的请求可取消；已有可见 cell 在等的保留。
+        // 已派发到后台的任务会在开工前检查条目是否还在，被取消就直接跳过。
+        if (entry && [entry[@"prefetchOnly"] boolValue]) {
+            [self.pendingThumbCompletions removeObjectForKey:key];
+        }
+    }
+}
+
+/// 缩略图生成结束（成功或失败）：写缓存并通知所有等待者。必须在主线程调用。
+- (void)finishThumbnailForKey:(NSString *)key image:(nullable UIImage *)image {
+    NSMutableDictionary *entry = self.pendingThumbCompletions[key];
+    if (!entry) { return; }  // 已被取消预取，不再通知、不写缓存
+    NSArray *waiters = [entry[@"waiters"] copy];
+    [self.pendingThumbCompletions removeObjectForKey:key];
+    if (image) {
+        [self.thumbCache setObject:image forKey:key];
+    } else {
+        // 失败记下来，本次运行不再反复重试坏文件。
+        self.failedThumbKeys[key] = [NSDate date];
+    }
+    for (void (^completion)(UIImage *) in waiters) {
+        completion(image);
+    }
 }
 
 - (void)thumbnailForItem:(VPVideoItem *)item completion:(void (^)(UIImage *))completion {
+    [self thumbnailForItem:item prefetch:NO completion:completion];
+}
+
+- (void)thumbnailForItem:(VPVideoItem *)item
+                prefetch:(BOOL)prefetch
+              completion:(void (^)(UIImage *))completion {
+    if (!completion) { completion = ^(UIImage *image) {}; }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self thumbnailForItem:item prefetch:prefetch completion:completion];
+        });
+        return;
+    }
     NSString *key = [self thumbKeyForItem:item];
     UIImage *cached = [self.thumbCache objectForKey:key];
     if (cached) {
         completion(cached);
         return;
     }
-    NSURL *thumbURL = [self thumbURLForItem:item];
+    NSDate *failedAt = self.failedThumbKeys[key];
+    if (failedAt && [[NSDate date] timeIntervalSinceDate:failedAt] < 60) {
+        completion(nil);
+        return;
+    }
+    // 同一文件已经在生成：挂到等待列表，不再重复解码。
+    NSMutableDictionary *entry = self.pendingThumbCompletions[key];
+    if (entry) {
+        [entry[@"waiters"] addObject:[completion copy]];
+        if (!prefetch) { entry[@"prefetchOnly"] = @NO; }
+        return;
+    }
+    self.pendingThumbCompletions[key] = [@{@"waiters": [NSMutableArray arrayWithObject:[completion copy]],
+                                           @"prefetchOnly": @(prefetch)} mutableCopy];
+
+    NSURL *thumbURL = [self thumbURLForKey:key];
     dispatch_async(self.workQueue, ^{
+        // 开工前确认没被取消预取（条目还在）。检查要回主线程读字典，
+        // 但不能同步等主线程（可能正忙），用信号量短等有死锁风险，
+        // 所以这里只做文件存在性快速路径，取消检查放在生成前的主线程确认里。
         UIImage *image = [UIImage imageWithContentsOfFile:thumbURL.path];
-        if (!image) {
-            image = [self generateThumbnailForItem:item];
-            if (image) {
-                [UIImageJPEGRepresentation(image, 0.82) writeToURL:thumbURL atomically:YES];
-            }
-        }
         if (image) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self.thumbCache setObject:image forKey:key];
-                completion(image);
+                [self finishThumbnailForKey:key image:image];
             });
             return;
         }
-        // 图片没有视频帧可截，缩略图生成失败就直接结束。
-        if (item.isImage) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
-            return;
-        }
-        // AVFoundation 打不开（MKV 等），回主线程用 VLC 取一帧
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self vlcThumbnailForItem:item completion:^(UIImage *vlcImage) {
-                if (!vlcImage) {
-                    completion(nil);
+            if (!self.pendingThumbCompletions[key]) { return; }  // 已取消，不生成
+            dispatch_async(self.workQueue, ^{
+                UIImage *generated = [self generateThumbnailForItem:item];
+                if (generated) {
+                    [UIImageJPEGRepresentation(generated, 0.82) writeToURL:thumbURL atomically:YES];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self finishThumbnailForKey:key image:generated];
+                    });
                     return;
                 }
-                dispatch_async(self.workQueue, ^{
-                    [UIImageJPEGRepresentation(vlcImage, 0.82) writeToURL:thumbURL atomically:YES];
+                if (item.isImage) {
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        [self.thumbCache setObject:vlcImage forKey:key];
-                        completion(vlcImage);
+                        [self finishThumbnailForKey:key image:nil];
                     });
+                    return;
+                }
+                // AVFoundation 打不开（MKV 等），回主线程用 VLC 取一帧
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!self.pendingThumbCompletions[key]) { return; }
+                    [self vlcThumbnailForItem:item completion:^(UIImage *vlcImage) {
+                        if (!vlcImage) {
+                            [self finishThumbnailForKey:key image:nil];
+                            return;
+                        }
+                        dispatch_async(self.workQueue, ^{
+                            [UIImageJPEGRepresentation(vlcImage, 0.82) writeToURL:thumbURL atomically:YES];
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [self finishThumbnailForKey:key image:vlcImage];
+                            });
+                        });
+                    }];
                 });
-            }];
+            });
         });
     });
 }
@@ -786,10 +894,26 @@ static BOOL VPRenameFail(NSString **errorText, NSString *reason) {
 }
 
 - (void)vlcThumbnailForItem:(VPVideoItem *)item completion:(void (^)(UIImage *))completion {
+    [self vlcThumbnailForItem:item snapshotPosition:0.12 completion:completion];
+}
+
+- (void)vlcThumbnailForItem:(VPVideoItem *)item
+           snapshotPosition:(double)snapshotPosition
+                 completion:(void (^)(UIImage *))completion {
     if (item.isImage) {
         if (completion) { completion(nil); }
         return;
     }
+    // VLC 解码很吃 CPU/内存，最多同时跑 2 个，其余排队（主线程调用）。
+    if (self.activeVLCThumbCount >= 2) {
+        __weak typeof(self) weakSelf = self;
+        [self.pendingVLCThumbStarts addObject:[^{
+            [weakSelf vlcThumbnailForItem:item snapshotPosition:snapshotPosition completion:completion];
+        } copy]];
+        return;
+    }
+    self.activeVLCThumbCount += 1;
+
     VLCMedia *media = [VLCMedia mediaWithURL:item.url];
     VPVLCThumbnailRequest *request = [VPVLCThumbnailRequest new];
 
@@ -797,14 +921,23 @@ static BOOL VPRenameFail(NSString **errorText, NSString *reason) {
     request.thumbnailer = thumbnailer;
     thumbnailer.thumbnailWidth = 640;
     thumbnailer.thumbnailHeight = 360;
-    thumbnailer.snapshotPosition = 0.12f;
+    thumbnailer.snapshotPosition = (float)MIN(MAX(snapshotPosition, 0.0), 0.995);
 
     __weak typeof(self) weakSelf = self;
     __weak VPVLCThumbnailRequest *weakRequest = request;
     request.completion = ^(UIImage *image) {
         VPLogLine(@"Library", @"VLC 缩略图 %@ %@", item.url.lastPathComponent, image ? @"成功" : @"失败");
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self) {
+            [self.activeThumbRequests removeObject:weakRequest];
+            self.activeVLCThumbCount -= 1;
+            if (self.pendingVLCThumbStarts.count > 0) {
+                void (^next)(void) = self.pendingVLCThumbStarts.firstObject;
+                [self.pendingVLCThumbStarts removeObjectAtIndex:0];
+                next();
+            }
+        }
         if (completion) { completion(image); }
-        [weakSelf.activeThumbRequests removeObject:weakRequest];
     };
 
     [self.activeThumbRequests addObject:request];
@@ -813,6 +946,92 @@ static BOOL VPRenameFail(NSString **errorText, NSString *reason) {
     // 兜底：缩略图器自己的超时不触发时，也别让请求挂着
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [request finishWithImage:nil];
+    });
+}
+
+
+#pragma mark - 选封面：取帧与封面图存取
+
+- (void)frameImageForItem:(VPVideoItem *)item
+                   atTime:(double)seconds
+               completion:(void (^)(UIImage *))completion {
+    if (!completion) { return; }
+    if (item.isImage) {
+        dispatch_async(self.workQueue, ^{
+            UIImage *image = VPImageThumbnailForURL(item.url, 720.0);
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(image); });
+        });
+        return;
+    }
+    dispatch_async(self.workQueue, ^{
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:item.url options:nil];
+        AVAssetImageGenerator *generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+        generator.appliesPreferredTrackTransform = YES;
+        generator.maximumSize = CGSizeMake(720, 720);
+        generator.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(0.5, 600);
+        generator.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(0.5, 600);
+        CGImageRef cg = [generator copyCGImageAtTime:CMTimeMakeWithSeconds(MAX(0, seconds), 600)
+                                          actualTime:NULL error:NULL];
+        if (cg) {
+            UIImage *image = [UIImage imageWithCGImage:cg];
+            CGImageRelease(cg);
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(image); });
+            return;
+        }
+        // AVFoundation 打不开（MKV 等）：VLC 按比例取帧
+        double duration = item.duration;
+        double position = duration > 0 ? seconds / duration : 0.12;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self vlcThumbnailForItem:item snapshotPosition:position completion:completion];
+        });
+    });
+}
+
+- (NSURL *)coverURLForAlbumID:(NSString *)albumID {
+    NSURL *dir = [self.thumbFolderURL URLByDeletingLastPathComponent];
+    dir = [dir URLByAppendingPathComponent:@"covers" isDirectory:YES];
+    [[NSFileManager defaultManager] createDirectoryAtURL:dir
+                             withIntermediateDirectories:YES attributes:nil error:NULL];
+    return [dir URLByAppendingPathComponent:[albumID stringByAppendingPathExtension:@"jpg"]];
+}
+
+- (void)saveCoverImage:(UIImage *)image forAlbumID:(NSString *)albumID {
+    if (!image || albumID.length == 0) { return; }
+    // 同步写：调用方紧接着 setCoverKey 会发通知刷新首页，
+    // 异步写会让首页先读到旧封面。封面图不大，同步写可接受。
+    NSData *data = UIImageJPEGRepresentation(image, 0.85);
+    BOOL written = [data writeToURL:[self coverURLForAlbumID:albumID] atomically:YES];
+    if (written) {
+        [self.coverCache setObject:image forKey:albumID];
+    } else {
+        VPLogLine(@"Library", @"封面图写盘失败 %@", albumID);
+    }
+}
+
+- (void)removeCoverImageForAlbumID:(NSString *)albumID {
+    if (albumID.length == 0) { return; }
+    [self.coverCache removeObjectForKey:albumID];
+    NSURL *url = [self coverURLForAlbumID:albumID];
+    dispatch_async(self.workQueue, ^{
+        [[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
+    });
+}
+
+- (void)coverImageForAlbumID:(NSString *)albumID
+                  completion:(void (^)(UIImage *))completion {
+    if (!completion) { return; }
+    UIImage *cached = [self.coverCache objectForKey:albumID];
+    if (cached) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(cached); });
+        return;
+    }
+    NSURL *url = [self coverURLForAlbumID:albumID];
+    dispatch_async(self.workQueue, ^{
+        UIImage *image = [UIImage imageWithContentsOfFile:url.path];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (image) { [self.coverCache setObject:image forKey:albumID]; }
+            completion(image);
+        });
     });
 }
 

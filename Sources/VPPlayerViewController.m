@@ -5,7 +5,7 @@
 static const double kVPSeekStep = 5.0;
 /// 横向拖动灵敏度：整屏拖动对应的 seek 距离再乘这个系数。0.5 表示半速。
 static const double kVPSeekDragSensitivity = 0.25;
-static const CGFloat kVPPlayButtonDiameter = 62.0;
+static const CGFloat kVPPlayButtonDiameter = 68.0;
 static const CGFloat kVPTransportIconScale = 0.675; // 46.5pt → 41.85pt，点击区仍 50×50
 #import "VPPlayerEngine.h"
 #import "VPAVPlayerEngine.h"
@@ -14,6 +14,7 @@ static const CGFloat kVPTransportIconScale = 0.675; // 46.5pt → 41.85pt，点�
 #import "VPCastViewController.h"
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <CoreImage/CoreImage.h>
 
 typedef NS_ENUM(NSInteger, VPLoopMode) {
     VPLoopModeOff = 0,
@@ -48,9 +49,17 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 @property (nonatomic, strong) VPPreviewGenerator *preview;
 @property (nonatomic, strong) UIView *surface;
 @property (nonatomic, strong) UIView *gestureLayer;
+@property (nonatomic, strong) UIView *bgContainer;
+@property (nonatomic, strong) UIImageView *bgImageView;
+@property (nonatomic) double lastBgUpdateTime;
+@property (nonatomic) CGRect lastMaskBounds;
+@property (nonatomic) CGSize lastMaskVideo;
+@property (nonatomic) NSInteger lastMaskMode;
 
 @property (nonatomic, strong) UIView *topScrimView;
 @property (nonatomic, strong) UIView *bottomScrimView;
+@property (nonatomic, strong) NSLayoutConstraint *topScrimHeight;
+@property (nonatomic, strong) NSLayoutConstraint *bottomScrimHeight;
 @property (nonatomic, strong) UIView *chrome;
 @property (nonatomic, strong) UIView *topBar;
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -76,6 +85,10 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 @property (nonatomic, strong) UIView *failedOverlay;
 
 @property (nonatomic, strong) NSTimer *hideTimer;
+/// 进度条逐帧平滑：引擎每 0.2~0.25 秒才报一次时间，中间靠锚点+倍速插值。
+@property (nonatomic, strong) CADisplayLink *progressLink;
+@property (nonatomic) double progressAnchorTime;
+@property (nonatomic) NSTimeInterval progressAnchorStamp;
 @property (nonatomic, strong) NSTimer *hudTimer;
 @property (nonatomic, strong) NSTimer *loadingTimer;
 
@@ -158,6 +171,13 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.navigationController setNavigationBarHidden:YES animated:NO];
+    if (!self.progressLink) {
+        self.progressLink = [CADisplayLink displayLinkWithTarget:self
+                                                         selector:@selector(progressLinkTick:)];
+        [self.progressLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    }
+    self.progressLink.paused = NO;
+    self.progressAnchorStamp = CACurrentMediaTime();
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -179,6 +199,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     __weak typeof(self) weakSelf = self;
     [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
         [weakSelf updateOrientationButton];
+        [weakSelf rebuildPlayerMenu];
         [weakSelf.engine applyFitMode];
         // 用目标尺寸判断是否已经回到竖屏，比读 scene.interfaceOrientation 更可靠：
         // 后者在旋转动画完成时可能还没刷新，导致一直不 dismiss。
@@ -197,6 +218,10 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    // CADisplayLink 强引用 target，必须在这里 invalidate 并释放，
+    // 否则和 self 互相持有，播放页永远不 dealloc。
+    [self.progressLink invalidate];
+    self.progressLink = nil;
     // 弹投屏等面板也会走这里，不能顺手把播放停掉。
     if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
         VPLogLine(@"PlayerUI", @"关闭播放页 %@", self.item.name);
@@ -209,6 +234,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 }
 
 - (void)dealloc {
+    [self.progressLink invalidate];
     [self.preview shutdown];
     [self.hideTimer invalidate];
     [self.hudTimer invalidate];
@@ -248,6 +274,52 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
         [self.surface.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ]];
 
+    // 背景4：模糊暗角。容器在视频之上、用 mask 挖掉视频区域，只露黑边部分。
+    self.bgContainer = [[UIView alloc] init];
+    self.bgContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    self.bgContainer.userInteractionEnabled = NO;
+    self.bgContainer.backgroundColor = [UIColor blackColor];
+    [self.view addSubview:self.bgContainer];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.bgContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.bgContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.bgContainer.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.bgContainer.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+    ]];
+    self.bgImageView = [[UIImageView alloc] init];
+    self.bgImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.bgImageView.contentMode = UIViewContentModeScaleAspectFill;
+    self.bgImageView.clipsToBounds = YES;
+    [self.bgContainer addSubview:self.bgImageView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.bgImageView.leadingAnchor constraintEqualToAnchor:self.bgContainer.leadingAnchor constant:-40],
+        [self.bgImageView.trailingAnchor constraintEqualToAnchor:self.bgContainer.trailingAnchor constant:40],
+        [self.bgImageView.topAnchor constraintEqualToAnchor:self.bgContainer.topAnchor constant:-40],
+        [self.bgImageView.bottomAnchor constraintEqualToAnchor:self.bgContainer.bottomAnchor constant:40]
+    ]];
+    UIView *bgDim = [[UIView alloc] init];
+    bgDim.translatesAutoresizingMaskIntoConstraints = NO;
+    bgDim.userInteractionEnabled = NO;
+    bgDim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    [self.bgContainer addSubview:bgDim];
+    [NSLayoutConstraint activateConstraints:@[
+        [bgDim.leadingAnchor constraintEqualToAnchor:self.bgContainer.leadingAnchor],
+        [bgDim.trailingAnchor constraintEqualToAnchor:self.bgContainer.trailingAnchor],
+        [bgDim.topAnchor constraintEqualToAnchor:self.bgContainer.topAnchor],
+        [bgDim.bottomAnchor constraintEqualToAnchor:self.bgContainer.bottomAnchor]
+    ]];
+
+    UIVisualEffectView *bgBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+    bgBlur.translatesAutoresizingMaskIntoConstraints = NO;
+    bgBlur.userInteractionEnabled = NO;
+    [self.bgContainer addSubview:bgBlur];
+    [NSLayoutConstraint activateConstraints:@[
+        [bgBlur.leadingAnchor constraintEqualToAnchor:self.bgContainer.leadingAnchor],
+        [bgBlur.trailingAnchor constraintEqualToAnchor:self.bgContainer.trailingAnchor],
+        [bgBlur.topAnchor constraintEqualToAnchor:self.bgContainer.topAnchor],
+        [bgBlur.bottomAnchor constraintEqualToAnchor:self.bgContainer.bottomAnchor]
+    ]];
+
     self.gestureLayer = [[UIView alloc] init];
     self.gestureLayer.translatesAutoresizingMaskIntoConstraints = NO;
     self.gestureLayer.backgroundColor = [UIColor clearColor];
@@ -266,8 +338,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     [NSLayoutConstraint activateConstraints:@[
         [self.topScrimView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.topScrimView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.topScrimView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.topScrimView.heightAnchor constraintEqualToConstant:150]
+        [self.topScrimView.topAnchor constraintEqualToAnchor:self.view.topAnchor]
     ]];
 
     self.bottomScrimView = [[UIView alloc] init];
@@ -277,14 +348,22 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     [NSLayoutConstraint activateConstraints:@[
         [self.bottomScrimView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.bottomScrimView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.bottomScrimView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [self.bottomScrimView.heightAnchor constraintEqualToConstant:300]
+        [self.bottomScrimView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ]];
+    self.topScrimHeight = [self.topScrimView.heightAnchor constraintEqualToConstant:125];
+    self.bottomScrimHeight = [self.bottomScrimView.heightAnchor constraintEqualToConstant:245];
+    [NSLayoutConstraint activateConstraints:@[self.topScrimHeight, self.bottomScrimHeight]];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    BOOL landscape = self.view.bounds.size.width > self.view.bounds.size.height;
+    CGFloat topH = landscape ? 72 : 110;
+    CGFloat bottomH = landscape ? 90 : 115;
+    if (self.topScrimHeight.constant != topH) { self.topScrimHeight.constant = topH; }
+    if (self.bottomScrimHeight.constant != bottomH) { self.bottomScrimHeight.constant = bottomH; }
     [self applyScrims];
+    [self updateBackgroundMask];
     [self.engine applyFitMode];
 
     // 旋转或分屏后系统可能不会回调 viewDidAppear，这里按实际方向校正按钮；
@@ -302,6 +381,75 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
         self.view.bounds.size.height >= self.view.bounds.size.width) {
         [self dismissForPendingCloseIfNeeded];
     }
+}
+
+- (void)updateBackgroundMask {
+    if (!self.bgContainer) { return; }
+    CGRect bounds = self.view.bounds;
+    CGSize video = self.engine.videoSize;
+    if (video.width <= 1 || video.height <= 1 || bounds.size.width <= 0) {
+        self.bgContainer.hidden = YES;
+        return;
+    }
+    // 有效画面模式：Auto 时 2.0-2.40 宽银幕自动填充（与引擎一致）
+    VPFitMode mode = self.engine.fitMode;
+    if (mode == VPFitModeAuto) {
+        double ratio = video.width / video.height;
+        mode = (ratio >= 2.0 && ratio <= 2.40) ? VPFitModeFill : VPFitModeFit;
+    }
+    if (mode == VPFitModeFill) {
+        self.bgContainer.hidden = YES;
+        return;
+    }
+    self.bgContainer.hidden = NO;
+    if (CGRectEqualToRect(bounds, self.lastMaskBounds) &&
+        CGSizeEqualToSize(video, self.lastMaskVideo) &&
+        (NSInteger)mode == self.lastMaskMode && self.bgContainer.layer.mask) {
+        return;
+    }
+    self.lastMaskBounds = bounds;
+    self.lastMaskVideo = video;
+    self.lastMaskMode = (NSInteger)mode;
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    UIBezierPath *path = [UIBezierPath bezierPathWithRect:bounds];
+    CGFloat scale = MIN(bounds.size.width / video.width, bounds.size.height / video.height);
+    CGSize fitted = CGSizeMake(video.width * scale, video.height * scale);
+    CGRect videoRect = CGRectMake((bounds.size.width - fitted.width) / 2,
+                                  (bounds.size.height - fitted.height) / 2,
+                                  fitted.width, fitted.height);
+    [path appendPath:[UIBezierPath bezierPathWithRect:videoRect]];
+    mask.path = path.CGPath;
+    mask.fillRule = kCAFillRuleEvenOdd;
+    self.bgContainer.layer.mask = mask;
+}
+
+- (void)updateBackgroundImage:(UIImage *)image {
+    if (!image) { return; }
+    // 预先把小图模糊好再贴上去，避免实时模糊层每帧运算导致卡顿。
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        UIImage *small = image;
+        if (image.size.width > 192) {
+            CGSize target = CGSizeMake(192, 192 * image.size.height / image.size.width);
+            UIGraphicsBeginImageContextWithOptions(target, YES, 1);
+            [image drawInRect:CGRectMake(0, 0, target.width, target.height)];
+            small = UIGraphicsGetImageFromCurrentImageContext() ?: image;
+            UIGraphicsEndImageContext();
+        }
+        CIImage *input = [CIImage imageWithCGImage:small.CGImage];
+        CIFilter *blur = [CIFilter filterWithName:@"CIGaussianBlur"];
+        [blur setValue:input forKey:kCIInputImageKey];
+        [blur setValue:@18.0 forKey:kCIInputRadiusKey];
+        CIImage *output = blur.outputImage;
+        UIImage *blurred = nil;
+        if (output) {
+            CIContext *context = [CIContext contextWithOptions:nil];
+            CGImageRef cg = [context createCGImage:output fromRect:input.extent];
+            if (cg) { blurred = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.bgImageView.image = blurred ?: image;
+        });
+    });
 }
 
 - (void)applyScrims {
@@ -356,14 +504,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 
     self.menuButton = [self circleSymbolButton:@"ellipsis" pointSize:16];
     self.menuButton.showsMenuAsPrimaryAction = YES;
-    __weak typeof(self) weakSelf = self;
-    UIAction *castAction = [UIAction actionWithTitle:@"投屏"
-                                              image:[UIImage systemImageNamed:@"airplayvideo"]
-                                         identifier:nil
-                                            handler:^(UIAction *action) {
-        [weakSelf castTapped];
-    }];
-    self.menuButton.menu = [UIMenu menuWithTitle:@"" children:@[castAction]];
+    [self rebuildPlayerMenu];
     [self.topBar addSubview:self.menuButton];
     self.menuButton.translatesAutoresizingMaskIntoConstraints = NO;
     [NSLayoutConstraint activateConstraints:@[
@@ -394,6 +535,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.titleLabel.layer.shadowOpacity = 0.45;
     self.titleLabel.layer.shadowRadius = 4;
     self.titleLabel.layer.shadowOffset = CGSizeMake(0, 1);
+    self.titleLabel.hidden = YES; // 5A 布局不显示视频名称
     [self.topBar addSubview:self.titleLabel];
     [NSLayoutConstraint activateConstraints:@[
         [self.titleLabel.centerXAnchor constraintEqualToAnchor:self.topBar.centerXAnchor],
@@ -407,9 +549,12 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.bottomBar = [[UIView alloc] init];
     self.bottomBar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.chrome addSubview:self.bottomBar];
+    NSLayoutConstraint *bottomWidth = [self.bottomBar.widthAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor constant:-32];
+    bottomWidth.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
-        [self.bottomBar.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:16],
-        [self.bottomBar.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-16],
+        [self.bottomBar.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
+        [self.bottomBar.widthAnchor constraintLessThanOrEqualToConstant:640],
+        bottomWidth,
         [self.bottomBar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-4]
     ]];
 
@@ -424,6 +569,10 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.remainingLabel.textColor = [UIColor colorWithWhite:1 alpha:0.68];
     self.remainingLabel.textAlignment = NSTextAlignmentRight;
     self.remainingLabel.text = @"--:--";
+    for (UILabel *label in @[self.elapsedLabel, self.remainingLabel]) {
+        label.shadowColor = [UIColor colorWithWhite:0 alpha:0.6];
+        label.shadowOffset = CGSizeMake(0, 1);
+    }
 
     UIView *timeRow = [[UIView alloc] init];
     timeRow.translatesAutoresizingMaskIntoConstraints = NO;
@@ -478,15 +627,21 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     transport.axis = UILayoutConstraintAxisHorizontal;
     transport.alignment = UIStackViewAlignmentCenter;
     transport.distribution = UIStackViewDistributionEqualSpacing;
-    transport.spacing = 36;
+    transport.spacing = 44;
     UIView *transportHolder = [[UIView alloc] init];
     transportHolder.translatesAutoresizingMaskIntoConstraints = NO;
     [transportHolder addSubview:transport];
+    [self.chrome addSubview:transportHolder];
     [NSLayoutConstraint activateConstraints:@[
-        [transport.centerXAnchor constraintEqualToAnchor:transportHolder.centerXAnchor],
+        [transportHolder.centerXAnchor constraintEqualToAnchor:self.chrome.centerXAnchor],
+        [transportHolder.centerYAnchor constraintEqualToAnchor:self.chrome.centerYAnchor]
+    ]];
+    [NSLayoutConstraint activateConstraints:@[
+        [transport.leadingAnchor constraintEqualToAnchor:transportHolder.leadingAnchor],
+        [transport.trailingAnchor constraintEqualToAnchor:transportHolder.trailingAnchor],
         [transport.topAnchor constraintEqualToAnchor:transportHolder.topAnchor],
         [transport.bottomAnchor constraintEqualToAnchor:transportHolder.bottomAnchor],
-        [transportHolder.heightAnchor constraintEqualToConstant:76]
+        [transportHolder.heightAnchor constraintEqualToConstant:72]
     ]];
 
     // 工具栏
@@ -509,9 +664,10 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     utilities.axis = UILayoutConstraintAxisHorizontal;
     utilities.distribution = UIStackViewDistributionFillEqually;
     utilities.alignment = UIStackViewAlignmentFill;
-    [utilities.heightAnchor constraintEqualToConstant:52].active = YES;
+    [utilities.heightAnchor constraintEqualToConstant:44].active = YES;
 
-    UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[timeRow, self.scrubBar, transportHolder, utilities]];
+    utilities.hidden = YES; // 工具收进右上角菜单
+    UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[timeRow, self.scrubBar, utilities]];
     column.translatesAutoresizingMaskIntoConstraints = NO;
     column.axis = UILayoutConstraintAxisVertical;
     column.spacing = 2;
@@ -522,7 +678,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
         [column.trailingAnchor constraintEqualToAnchor:self.bottomBar.trailingAnchor],
         [column.topAnchor constraintEqualToAnchor:self.bottomBar.topAnchor],
         [column.bottomAnchor constraintEqualToAnchor:self.bottomBar.bottomAnchor],
-        [self.scrubBar.heightAnchor constraintEqualToConstant:30]
+        [self.scrubBar.heightAnchor constraintEqualToConstant:26]
     ]];
 }
 
@@ -874,8 +1030,6 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 
 - (void)handleDoubleTap:(UITapGestureRecognizer *)gesture {
     if (self.locked) { return; }
-    NSNumber *doubleTapSetting = [[NSUserDefaults standardUserDefaults] objectForKey:@"vp.doubleTapEnabled"];
-    if (doubleTapSetting && !doubleTapSetting.boolValue) { return; }
     CGPoint point = [gesture locationInView:self.gestureLayer];
     double delta = point.x < CGRectGetMidX(self.gestureLayer.bounds) ? -kVPSeekStep : kVPSeekStep;
     VPLogLine(@"PlayerUI", @"双击跳转 %.0f 秒", delta);
@@ -887,8 +1041,6 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
     if (self.locked) { return; }
-    NSNumber *longPressSetting = [[NSUserDefaults standardUserDefaults] objectForKey:@"vp.longPressEnabled"];
-    if (longPressSetting && !longPressSetting.boolValue) { return; }
     if (gesture.state == UIGestureRecognizerStateBegan) {
         [self.engine setSpeed:2.0f];
         [self flashImageNamed:@"VPSpeedIcon" text:@"2× 倍速"];
@@ -942,6 +1094,8 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     if (gesture.state == UIGestureRecognizerStateEnded ||
         gesture.state == UIGestureRecognizerStateCancelled) {
         if (self.dragAxis == VPDragAxisHorizontal) {
+            self.progressAnchorTime = self.dragTargetTime;
+            self.progressAnchorStamp = CACurrentMediaTime();
             [self.engine seekTo:self.dragTargetTime];
         }
         self.dragAxis = VPDragAxisNone;
@@ -972,6 +1126,8 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.dragAxis = VPDragAxisNone;
     if (duration <= 0) { return; }
     double target = MIN(MAX(ratio * duration, 0), duration);
+    self.progressAnchorTime = target;
+    self.progressAnchorStamp = CACurrentMediaTime();
     [self.engine seekTo:target];
     [self showControlsTemporarily];
 }
@@ -979,37 +1135,9 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 #pragma mark - 播放控制动作
 
 - (void)closeTapped {
-    if (self.pendingCloseAfterOrientation) { return; }
     VPLogLine(@"PlayerUI", @"点关闭");
-
-    // 横屏退出时先把方向复位为竖屏。否则播放页被移除后，
-    // 下面的视频库会留在一个横向窗口里，出现整体被旋转 90° 的错位。
-    if (UIInterfaceOrientationIsLandscape([self currentInterfaceOrientation])) {
-        self.pendingCloseAfterOrientation = YES;
-        self.orientationMask = UIInterfaceOrientationMaskPortrait;
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
-
-        UIWindowScene *scene = [self activeWindowScene];
-        if (!scene) {
-            // 没有可用的窗口场景时不会再有旋转回调，直接退出。
-            [self dismissForPendingCloseIfNeeded];
-            return;
-        }
-
-        UIWindowSceneGeometryPreferencesIOS *preferences =
-            [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskPortrait];
-        __weak typeof(self) weakSelf = self;
-        [scene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError *error) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                VPLogLine(@"PlayerUI", @"退出前转竖屏失败：%@", error.localizedDescription ?: @"未知错误");
-                [weakSelf dismissForPendingCloseIfNeeded];
-            });
-        }];
-        // 不设固定延时兜底：旋转完成后由 viewWillTransitionToSize 的 completion 统一 dismiss，
-        // 固定 0.8 秒可能在旋转动画结束前就把页面移除，反而留下横屏错位。
-        return;
-    }
-
+    // 直接退出：下面的相册页只支持竖屏，系统会在 dismiss 动画里自己转回竖屏，
+    // 不用先转竖屏再退出，少一道步骤。
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
@@ -1113,6 +1241,81 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     [self showControlsTemporarily];
 }
 
+/// 右上角菜单：投屏、自动播放下一集、默认画面。状态变了就重建，保证勾选准确。
+- (void)rebuildPlayerMenu {
+    __weak typeof(self) weakSelf = self;
+    UIAction *castAction = [UIAction actionWithTitle:@"投屏"
+                                              image:[UIImage systemImageNamed:@"airplayvideo"]
+                                         identifier:nil
+                                            handler:^(UIAction *action) {
+        [weakSelf castTapped];
+    }];
+    NSNumber *saved = [[NSUserDefaults standardUserDefaults] objectForKey:@"vp.autoNext"];
+    BOOL autoNext = saved ? saved.boolValue : YES;
+    UIAction *autoNextAction = [UIAction actionWithTitle:@"自动播放下一集"
+                                                  image:[UIImage systemImageNamed:@"forward.end"]
+                                             identifier:nil
+                                                handler:^(UIAction *action) {
+        BOOL next = !autoNext;
+        [[NSUserDefaults standardUserDefaults] setBool:next forKey:@"vp.autoNext"];
+        VPLogLine(@"PlayerUI", @"自动播放下一集 = %@", next ? @"开" : @"关");
+        [weakSelf rebuildPlayerMenu];
+        [weakSelf showControlsTemporarily];
+    }];
+    autoNextAction.state = autoNext ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+    NSArray<NSString *> *fitNames = @[@"自动", @"适应", @"填充"];
+    NSMutableArray<UIMenuElement *> *fitActions = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) {
+        UIAction *fitAction = [UIAction actionWithTitle:fitNames[i]
+                                                  image:nil
+                                             identifier:nil
+                                                handler:^(UIAction *action) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) { return; }
+            self.engine.fitMode = (VPFitMode)i;
+            [[NSUserDefaults standardUserDefaults] setInteger:i forKey:@"vp.fitMode"];
+            [self refreshUtilityButtons];
+            [self rebuildPlayerMenu];
+            [self flashImageNamed:@"VPFitIcon" text:[self fitText]];
+            [self showControlsTemporarily];
+        }];
+        VPFitMode currentFit = self.engine ? self.engine.fitMode
+            : (VPFitMode)[[NSUserDefaults standardUserDefaults] integerForKey:@"vp.fitMode"];
+        fitAction.state = (currentFit == (VPFitMode)i)
+            ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [fitActions addObject:fitAction];
+    }
+    UIMenu *fitMenu = [UIMenu menuWithTitle:@"默认画面"
+                                      image:[UIImage systemImageNamed:@"rectangle.arrowtriangle.2.inward"]
+                                 identifier:nil
+                                    options:0
+                                   children:fitActions];
+    UIAction *speedAction = [UIAction actionWithTitle:[NSString stringWithFormat:@"倍速 %@", [self speedText]]
+                                                image:[UIImage systemImageNamed:@"gauge.with.dots.needle.33percent"]
+                                           identifier:nil
+                                              handler:^(UIAction *action) {
+        [weakSelf speedTapped];
+        [weakSelf rebuildPlayerMenu];
+    }];
+    UIAction *loopAction = [UIAction actionWithTitle:[NSString stringWithFormat:@"循环 %@", [self loopText]]
+                                               image:[UIImage systemImageNamed:@"repeat"]
+                                          identifier:nil
+                                             handler:^(UIAction *action) {
+        [weakSelf loopTapped];
+        [weakSelf rebuildPlayerMenu];
+    }];
+    BOOL landscape = UIInterfaceOrientationIsLandscape([self currentInterfaceOrientation]);
+    UIAction *orientationAction = [UIAction actionWithTitle:(landscape ? @"竖屏" : @"横屏")
+                                                        image:[UIImage systemImageNamed:@"rectangle.2.swap"]
+                                                   identifier:nil
+                                                      handler:^(UIAction *action) {
+        [weakSelf orientationTapped];
+    }];
+    self.menuButton.menu = [UIMenu menuWithTitle:@""
+                                        children:@[castAction, speedAction, loopAction, orientationAction, autoNextAction, fitMenu]];
+}
+
 - (void)fitTapped {
     VPFitMode next;
     switch (self.engine.fitMode) {
@@ -1123,6 +1326,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.engine.fitMode = next;
     [[NSUserDefaults standardUserDefaults] setInteger:next forKey:@"vp.fitMode"];
     [self refreshUtilityButtons];
+    [self rebuildPlayerMenu];
     [self flashImageNamed:@"VPFitIcon" text:[self fitText]];
     [self showControlsTemporarily];
 }
@@ -1264,6 +1468,8 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 /// 引擎预检要在后台读轨道，避免主线程同步等 AVURLAsset。
 /// autoStart=YES 用于切换视频；首次进入播放页则由 viewDidAppear 决定何时开始。
 - (void)prepareEngineForItem:(VPVideoItem *)item autoStart:(BOOL)autoStart {
+    self.progressAnchorTime = 0;
+    self.progressAnchorStamp = CACurrentMediaTime();
     self.engineLoadGeneration += 1;
     NSInteger generation = self.engineLoadGeneration;
     self.engine = nil;
@@ -1320,6 +1526,8 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 }
 
 - (void)reloadCurrentItem {
+    self.bgImageView.image = nil;
+    self.lastBgUpdateTime = -100;
     [self.engine stop];
     [self.engine detachView];
     self.engine = nil;
@@ -1344,6 +1552,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     if (!self.engine || self.startedEngine == self.engine) { return; }
     self.startedEngine = self.engine;
     [self.engine attachView:self.surface];
+        if ([self.engine attachBackgroundView:self.bgContainer]) { self.bgImageView.hidden = YES; } else { self.bgImageView.hidden = NO; }
     self.didPrefetchFrames = NO;
     self.titleLabel.text = self.item.name;
     [self.engine start];
@@ -1382,11 +1591,12 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     __weak typeof(self) weakSelf = self;
     VPVideoItem *item = self.item;
     [[VPLibrary shared] thumbnailForItem:item completion:^(UIImage *image) {
-        if (image && weakSelf.item == item) { weakSelf.scrubBar.placeholderImage = image; }
+        if (image && weakSelf.item == item) { weakSelf.scrubBar.placeholderImage = image; [weakSelf updateBackgroundImage:image]; }
     }];
 }
 
 - (void)syncPreviewGeometry {
+    [self updateBackgroundMask];
     CGSize size = self.engine.videoSize;
     if (size.width > 1 && size.height > 1) {
         CGFloat ratio = size.width / size.height;
@@ -1411,9 +1621,24 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     self.remainingLabel.text = VPRemainingClock(current, duration);
 }
 
+- (void)progressLinkTick:(CADisplayLink *)link {
+    if (self.engine.status != VPPlayerStatusPlaying) { return; }
+    if (!self.controlsVisible) { return; }
+    if (self.dragAxis == VPDragAxisHorizontal) { return; }
+    double duration = self.engine.duration > 0 ? self.engine.duration : self.item.duration;
+    if (duration <= 0) { return; }
+    double elapsed = CACurrentMediaTime() - self.progressAnchorStamp;
+    double estimated = self.progressAnchorTime + elapsed * MAX(self.engine.speed, 0.1);
+    // 插值不许跑到引擎下一次汇报之前太多，避免缓冲时进度虚涨再回跳。
+    estimated = MIN(estimated, self.progressAnchorTime + 0.35 * MAX(self.engine.speed, 0.1));
+    self.scrubBar.progress = MIN(MAX(estimated / duration, 0), 1);
+}
+
 - (void)engineTimeChanged {
     double duration = self.engine.duration > 0 ? self.engine.duration : self.item.duration;
     double current = self.engine.currentTime;
+    self.progressAnchorTime = current;
+    self.progressAnchorStamp = CACurrentMediaTime();
 
     // 时间码永远跟实际播放时间走；拖动时也只让气泡/预览显示目标时间，
     // 不用目标时间去改底部两个标签。
@@ -1423,6 +1648,19 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
     if (self.dragAxis != VPDragAxisHorizontal) {
         self.scrubBar.progress = duration > 0 ? MIN(MAX(current / duration, 0), 1) : 0;
         self.scrubBar.scrubEnabled = duration > 0;
+    }
+    // 背景实时抽帧：每 1 秒抽一帧小图预模糊，拖动进度时不抢预览通道。
+    if (self.preview && self.dragAxis != VPDragAxisHorizontal &&
+        self.engine.status == VPPlayerStatusPlaying &&
+        current - self.lastBgUpdateTime >= 1.0) {
+        self.lastBgUpdateTime = current;
+        __weak typeof(self) weakSelf = self;
+        VPVideoItem *item = self.item;
+        [self.preview requestPreviewAtTime:current completion:^(UIImage *image) {
+            if (image && weakSelf.item == item) {
+                [weakSelf updateBackgroundImage:image];
+            }
+        }];
     }
 }
 
@@ -1491,6 +1729,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 }
 
 - (void)refreshUtilityButtons {
+    [self updateBackgroundMask];
     if (!self.engine) { return; }
     [self updateUtilityButton:self.speedButton symbol:nil title:[self speedText] subtitle:nil active:(fabs(self.engine.speed - 1.0) > 0.01)];
     [self applySpeedIcon];
@@ -1505,7 +1744,7 @@ typedef NS_ENUM(NSInteger, VPDragAxis) {
 }
 
 - (NSString *)speedText {
-    float speed = self.engine.speed;
+    float speed = self.engine ? self.engine.speed : (float)[self savedSpeed];
     if (fabs(speed - 1.0) < 0.01) { return @"1×"; }
     if (fabs(speed - roundf(speed)) < 0.01) {
         return [NSString stringWithFormat:@"%.0f×", speed];

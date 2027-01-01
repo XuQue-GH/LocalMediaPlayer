@@ -1,6 +1,7 @@
 #import "VPAVPlayerEngine.h"
 #import "VPLog.h"
 #import <AVFoundation/AVFoundation.h>
+#import <CoreImage/CoreImage.h>
 
 #pragma mark - 承载画面
 
@@ -17,6 +18,8 @@
 {
     AVURLAsset *_avAsset;
     AVPlayerItem *_avItem;
+    VPAVSurfaceView *_bgSurface;
+    __weak UIView *_bgHostView;
     AVPlayer *_avPlayer;
     VPAVSurfaceView *_surface;
     __weak UIView *_hostView;
@@ -169,16 +172,39 @@
 }
 
 - (void)attachSurfaceIfNeeded {
+    if (_bgSurface && _avPlayer) {
+        ((AVPlayerLayer *)_bgSurface.layer).player = _avPlayer;
+    }
     if (_surface && _avPlayer) {
         ((AVPlayerLayer *)_surface.layer).player = _avPlayer;
         ((AVPlayerLayer *)_surface.layer).videoGravity = AVLayerVideoGravityResizeAspect;
     }
 }
 
+- (BOOL)attachBackgroundView:(UIView *)view {
+    _bgHostView = view;
+    if (!_bgSurface) {
+        _bgSurface = [[VPAVSurfaceView alloc] initWithFrame:view.bounds];
+    }
+    _bgSurface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _bgSurface.frame = view.bounds;
+    _bgSurface.userInteractionEnabled = NO;
+    if (_bgSurface.superview != view) {
+        [view insertSubview:_bgSurface atIndex:0];
+    }
+    AVPlayerLayer *layer = (AVPlayerLayer *)_bgSurface.layer;
+    layer.player = _avPlayer;
+    layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    return YES;
+}
+
 - (void)detachView {
     ((AVPlayerLayer *)_surface.layer).player = nil;
     [_surface removeFromSuperview];
+    ((AVPlayerLayer *)_bgSurface.layer).player = nil;
+    [_bgSurface removeFromSuperview];
     _hostView = nil;
+    _bgHostView = nil;
 }
 
 - (void)applyFitMode {

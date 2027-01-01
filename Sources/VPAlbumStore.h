@@ -47,6 +47,12 @@ extern NSNotificationName const VPAlbumStoreDidChangeNotification;
 /// 返回包含这个文件名的所有相册；用于判断移出后是否还有别处可去。
 - (NSArray<VPAlbum *> *)albumsContainingVideoKey:(NSString *)videoKey;
 
+/// 设置自选封面。coverKey 传 nil 恢复自动封面。
+- (BOOL)setCoverKey:(nullable NSString *)coverKey
+          coverTime:(double)coverTime
+         forAlbumID:(NSString *)albumID
+          errorText:(NSString * _Nullable * _Nullable)errorText;
+
 - (BOOL)videoDidRenameFromKey:(NSString *)oldKey
                         toKey:(NSString *)newKey
                     errorText:(NSString * _Nullable * _Nullable)errorText;

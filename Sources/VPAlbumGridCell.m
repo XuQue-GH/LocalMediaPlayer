@@ -257,11 +257,34 @@
     self.thumbnail.image = nil;
     self.placeholderIcon.hidden = NO;
     self.coverKey = coverItem.url.lastPathComponent;
-    if (!coverItem) { return; }
+    if (!coverItem && !album.coverKey) { return; }
 
     __weak typeof(self) weakSelf = self;
     NSString *albumID = album.albumID;
     NSString *coverKey = self.coverKey;
+    if (album.coverKey) {
+        // 自选封面图优先，读不到再退回来源文件的缩略图
+        [[VPLibrary shared] coverImageForAlbumID:albumID completion:^(UIImage *image) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self || ![self.albumID isEqualToString:albumID]) { return; }
+            if (image) {
+                self.thumbnail.image = image;
+                self.placeholderIcon.hidden = YES;
+                return;
+            }
+            if (!coverItem) { return; }
+            [[VPLibrary shared] thumbnailForItem:coverItem completion:^(UIImage *thumb) {
+                __strong typeof(weakSelf) self2 = weakSelf;
+                if (!self2 || ![self2.albumID isEqualToString:albumID] ||
+                    ![self2.coverKey isEqualToString:coverKey]) { return; }
+                if (thumb) {
+                    self2.thumbnail.image = thumb;
+                    self2.placeholderIcon.hidden = YES;
+                }
+            }];
+        }];
+        return;
+    }
     [[VPLibrary shared] thumbnailForItem:coverItem completion:^(UIImage *image) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || ![self.albumID isEqualToString:albumID] || ![self.coverKey isEqualToString:coverKey]) { return; }

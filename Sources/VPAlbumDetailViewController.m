@@ -8,11 +8,12 @@
 #import "VPImageViewController.h"
 #import "VPPhotoImporter.h"
 #import "VPAlbumPickerViewController.h"
+#import "VPCoverPickerViewController.h"
 #import "VPTheme.h"
 #import "VPLog.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface VPAlbumDetailViewController () <UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout, UIDocumentPickerDelegate>
+@interface VPAlbumDetailViewController () <UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching, UIDocumentPickerDelegate>
 @property (nonatomic, strong) VPAlbum *album;
 @property (nonatomic, strong) UICollectionView *collectionView;
 @property (nonatomic, strong) UICollectionViewFlowLayout *collectionLayout;
@@ -107,7 +108,8 @@
     self.navigationItem.scrollEdgeAppearance = appearance;
     self.navigationItem.standardAppearance = appearance;
     self.navigationController.navigationBar.tintColor = [VPTheme accent];
-    self.navigationController.navigationBar.prefersLargeTitles = NO;
+    // 不要在这里关全局 prefersLargeTitles：转场中途切换会让首页大标题来不及淡出、与本页标题重叠。
+    // 本页不用大标题已由 largeTitleDisplayMode = Never 控制。
 }
 
 - (void)configureNavigationBar {
@@ -136,7 +138,13 @@
         [weakSelf deleteAlbumTapped];
     }];
     delete.attributes = UIMenuElementAttributesDestructive;
-    more.menu = [UIMenu menuWithTitle:@"" children:@[rename, delete]];
+    UIAction *cover = [UIAction actionWithTitle:@"更换封面"
+                                          image:[UIImage systemImageNamed:@"photo.on.rectangle"]
+                                     identifier:nil
+                                        handler:^(UIAction *action) {
+        [weakSelf coverTapped];
+    }];
+    more.menu = [UIMenu menuWithTitle:@"" children:@[cover, rename, delete]];
     self.navigationItem.rightBarButtonItems = @[add, more];
 }
 
@@ -152,6 +160,7 @@
     self.collectionView.showsVerticalScrollIndicator = YES;
     self.collectionView.dataSource = self;
     self.collectionView.delegate = self;
+    self.collectionView.prefetchDataSource = self;
     [self.collectionView registerClass:[VPMediaGridCell class]
             forCellWithReuseIdentifier:@"media"];
     [self.view addSubview:self.collectionView];
@@ -622,6 +631,17 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)coverTapped {
+    if (self.items.count == 0) {
+        [self presentAlbumOperationError:@"相册是空的" message:@"先往相册里导入视频或图片，再选封面。"];
+        return;
+    }
+    VPCoverPickerViewController *picker = [[VPCoverPickerViewController alloc]
+        initWithAlbum:self.album items:self.items];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
 - (void)renameAlbumTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重命名相册"
                                                                    message:@"只改相册名称，视频或图片文件不会移动。"
@@ -718,7 +738,7 @@
     NSString *kindName = item.isImage ? @"图片" : @"视频";
     NSString *deleteTitle = item.isImage ? @"删除这张图片？" : @"删除这个视频？";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:deleteTitle
-                                                                   message:[NSString stringWithFormat:@"「%@」会从本机彻底删除，不能恢复。", item.name]
+                                                                   message:[NSString stringWithFormat:@"「%@」会被彻底删除，不能恢复。", item.name]
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         BOOL ok = [[VPLibrary shared] deleteItem:item];
@@ -908,6 +928,24 @@
     VPMediaGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"media" forIndexPath:indexPath];
     [cell configureWithItem:self.items[indexPath.item]];
     return cell;
+}
+
+- (void)collectionView:(UICollectionView *)collectionView prefetchItemsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+    NSMutableArray<VPVideoItem *> *items = [NSMutableArray array];
+    for (NSIndexPath *indexPath in indexPaths) {
+        if (indexPath.item < 0 || indexPath.item >= (NSInteger)self.items.count) { continue; }
+        [items addObject:self.items[indexPath.item]];
+    }
+    [[VPLibrary shared] prefetchThumbnailsForItems:items];
+}
+
+- (void)collectionView:(UICollectionView *)collectionView cancelPrefetchingForItemsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+    NSMutableArray<VPVideoItem *> *items = [NSMutableArray array];
+    for (NSIndexPath *indexPath in indexPaths) {
+        if (indexPath.item < 0 || indexPath.item >= (NSInteger)self.items.count) { continue; }
+        [items addObject:self.items[indexPath.item]];
+    }
+    [[VPLibrary shared] cancelPrefetchThumbnailsForItems:items];
 }
 
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {

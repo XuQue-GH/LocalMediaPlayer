@@ -60,6 +60,8 @@ typedef NS_ENUM(NSInteger, VPFitMode) {
 - (void)setSpeed:(float)speed;
 - (void)cycleSpeed;
 - (void)applyFitMode;
+/// 把第二层实时画面挂到背景容器（逐帧跟随）；不支持返回 NO。
+- (BOOL)attachBackgroundView:(UIView *)view;
 
 - (void)pauseForBackground;
 - (void)reactivateAudio;

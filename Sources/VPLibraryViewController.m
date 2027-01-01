@@ -10,16 +10,20 @@
 #import "VPAlbum.h"
 #import "VPAlbumGridCell.h"
 #import "VPAlbumDetailViewController.h"
+#import "VPCoverPickerViewController.h"
 #import "VPAlbumPickerViewController.h"
 #import "VPPhotoImporter.h"
 #import "VPAppDelegate.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface VPLibraryViewController () <UICollectionViewDataSource, UICollectionViewDelegate, UIDocumentPickerDelegate>
+@interface VPLibraryViewController () <UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, UIDocumentPickerDelegate>
 @property (nonatomic, strong) UICollectionView *collectionView;
 @property (nonatomic, strong) UICollectionViewFlowLayout *collectionLayout;
 @property (nonatomic) CGFloat lastCollectionWidth;
 @property (nonatomic, strong) NSArray<VPAlbum *> *displayAlbums;
+/// 每个相册的封面与数量，reloadAlbums 时一次算好，cell 直接读，不再逐个全表扫描。
+/// 键是 albumID，值是 @{@"cover": VPVideoItem 或 NSNull, @"videos": NSNumber, @"images": NSNumber}。
+@property (nonatomic, strong) NSDictionary<NSString *, NSDictionary *> *albumCoverInfo;
 @property (nonatomic, strong) UIView *emptyView;
 @property (nonatomic, strong) UIButton *emptyActionButton;
 @property (nonatomic, strong) UIView *importOverlay;
@@ -145,7 +149,6 @@
     self.navigationItem.scrollEdgeAppearance = appearance;
     self.navigationItem.standardAppearance = appearance;
     self.navigationController.navigationBar.tintColor = [VPTheme accent];
-    self.navigationController.navigationBar.prefersLargeTitles = YES;
 
     UIBarButtonItem *settings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
                                                                 style:UIBarButtonItemStylePlain
@@ -180,7 +183,6 @@
     appearance.shadowColor = [UIColor clearColor];
     self.navigationItem.scrollEdgeAppearance = appearance;
     self.navigationItem.standardAppearance = appearance;
-    self.navigationController.navigationBar.prefersLargeTitles = YES;
 }
 
 #pragma mark - 界面
@@ -196,6 +198,7 @@
     self.collectionView.backgroundColor = [VPTheme background];
     self.collectionView.dataSource = self;
     self.collectionView.delegate = self;
+    self.collectionView.prefetchDataSource = self;
     self.collectionView.alwaysBounceVertical = YES;
     [self.collectionView registerClass:[VPAlbumGridCell class] forCellWithReuseIdentifier:@"album"];
     [self.view addSubview:self.collectionView];
@@ -282,6 +285,16 @@
 
 - (void)reloadAlbums {
     self.displayAlbums = [VPAlbumStore shared].albums;
+    NSMutableDictionary<NSString *, NSDictionary *> *info = [NSMutableDictionary dictionary];
+    for (VPAlbum *album in self.displayAlbums) {
+        NSUInteger videos = 0;
+        NSUInteger images = 0;
+        VPVideoItem *cover = [self coverItemForAlbum:album videoCount:&videos imageCount:&images];
+        info[album.albumID] = @{@"cover": cover ?: [NSNull null],
+                                @"videos": @(videos),
+                                @"images": @(images)};
+    }
+    self.albumCoverInfo = info;
     [self.collectionView reloadData];
     [self updateEmptyState];
 }
@@ -351,6 +364,15 @@
     }
     if (videoCount) { *videoCount = videos; }
     if (imageCount) { *imageCount = images; }
+    // 用户自选封面优先（文件还在相册里才算）
+    if (album.coverKey) {
+        for (VPVideoItem *item in [VPLibrary shared].items) {
+            if ([item.url.lastPathComponent isEqualToString:album.coverKey] &&
+                [keys containsObject:album.coverKey]) {
+                return item;
+            }
+        }
+    }
     return best;
 }
 
@@ -366,7 +388,7 @@
 
 - (void)createAlbumTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"新建相册"
-                                                                   message:@"给相册起个名字，相册只保存在本机。"
+                                                                   message:@"给相册起个名字。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"例如：旅行、家人";
@@ -424,12 +446,40 @@
 - (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     VPAlbumGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"album" forIndexPath:indexPath];
     VPAlbum *album = self.displayAlbums[indexPath.item];
-    NSUInteger videoCount = 0;
-    NSUInteger imageCount = 0;
-    VPVideoItem *coverItem = [self coverItemForAlbum:album videoCount:&videoCount imageCount:&imageCount];
+    NSDictionary *info = self.albumCoverInfo[album.albumID];
+    id coverObject = info[@"cover"];
+    VPVideoItem *coverItem = [coverObject isKindOfClass:[VPVideoItem class]] ? coverObject : nil;
+    NSUInteger videoCount = [info[@"videos"] unsignedIntegerValue];
+    NSUInteger imageCount = [info[@"images"] unsignedIntegerValue];
     cell.moreMenu = [self albumActionMenuForAlbum:album];
     [cell configureWithAlbum:album coverItem:coverItem videoCount:videoCount imageCount:imageCount];
     return cell;
+}
+
+- (void)collectionView:(UICollectionView *)collectionView prefetchItemsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+    NSMutableArray<VPVideoItem *> *covers = [NSMutableArray array];
+    for (NSIndexPath *indexPath in indexPaths) {
+        if (indexPath.item < 0 || indexPath.item >= (NSInteger)self.displayAlbums.count) { continue; }
+        VPAlbum *album = self.displayAlbums[indexPath.item];
+        id coverObject = self.albumCoverInfo[album.albumID][@"cover"];
+        if ([coverObject isKindOfClass:[VPVideoItem class]]) {
+            [covers addObject:coverObject];
+        }
+    }
+    [[VPLibrary shared] prefetchThumbnailsForItems:covers];
+}
+
+- (void)collectionView:(UICollectionView *)collectionView cancelPrefetchingForItemsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+    NSMutableArray<VPVideoItem *> *covers = [NSMutableArray array];
+    for (NSIndexPath *indexPath in indexPaths) {
+        if (indexPath.item < 0 || indexPath.item >= (NSInteger)self.displayAlbums.count) { continue; }
+        VPAlbum *album = self.displayAlbums[indexPath.item];
+        id coverObject = self.albumCoverInfo[album.albumID][@"cover"];
+        if ([coverObject isKindOfClass:[VPVideoItem class]]) {
+            [covers addObject:coverObject];
+        }
+    }
+    [[VPLibrary shared] cancelPrefetchThumbnailsForItems:covers];
 }
 
 - (BOOL)collectionView:(UICollectionView *)collectionView shouldSelectItemAtIndexPath:(NSIndexPath *)indexPath {
@@ -462,7 +512,15 @@
         [self confirmDeleteAlbum:album];
     }];
     delete.attributes = UIMenuElementAttributesDestructive;
-    return @[rename, delete];
+    UIAction *cover = [UIAction actionWithTitle:@"更换封面"
+                                          image:[UIImage systemImageNamed:@"photo.on.rectangle"]
+                                     identifier:nil
+                                        handler:^(UIAction *action) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        [self presentCoverPickerForAlbum:album];
+    }];
+    return @[cover, rename, delete];
 }
 
 - (nullable UIMenu *)albumActionMenuForAlbum:(VPAlbum *)album {
@@ -480,6 +538,24 @@
     return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
         return [UIMenu menuWithTitle:album.name children:actions];
     }];
+}
+
+- (void)presentCoverPickerForAlbum:(VPAlbum *)album {
+    NSSet<NSString *> *keys = [NSSet setWithArray:album.videoKeys];
+    NSMutableArray<VPVideoItem *> *items = [NSMutableArray array];
+    for (VPVideoItem *item in [VPLibrary shared].items) {
+        if ([keys containsObject:item.url.lastPathComponent]) {
+            [items addObject:item];
+        }
+    }
+    if (items.count == 0) {
+        [self presentAlbumOperationError:@"相册是空的" message:@"先往相册里导入视频或图片，再选封面。"];
+        return;
+    }
+    VPCoverPickerViewController *picker = [[VPCoverPickerViewController alloc]
+        initWithAlbum:album items:items];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)presentRenameAlbum:(VPAlbum *)album {
