@@ -1,0 +1,27 @@
+workflows:
+  swift-sample:
+    name: Swift 小样构建
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: swift-sample
+          include: true
+    scripts:
+      - name: 安装 XcodeGen
+        script: brew install xcodegen
+      - name: 构建未签名 IPA
+        script: |
+          cd SwiftSample
+          xcodegen generate
+          xcodebuild -project SwiftSample.xcodeproj -scheme SwiftSample \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SwiftSample.app Payload/
+          zip -qry SwiftSample-0.1.2.ipa Payload
+          ls -lh SwiftSample-0.1.2.ipa
+    artifacts:
+      - SwiftSample/SwiftSample-0.1.2.ipa
