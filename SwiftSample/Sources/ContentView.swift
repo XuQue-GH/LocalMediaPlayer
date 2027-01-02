@@ -256,7 +256,7 @@ struct SettingsView: View {
                     LabeledContent("媒体占用", value: "小样未统计")
                 }
                 Section("关于") {
-                    LabeledContent("版本", value: "0.1.1 (2) Swift 小样")
+                    LabeledContent("版本", value: "0.1.2 (3) Swift 小样")
                     LabeledContent("播放引擎", value: "AVPlayer")
                     LabeledContent("界面", value: "SwiftUI + UIKit 播放页")
                 }
