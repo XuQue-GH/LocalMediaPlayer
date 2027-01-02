@@ -13,20 +13,47 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: A Swift小样
-        CFBundleShortVersionString: "0.1.2"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
+        NSPhotoLibraryUsageDescription: 导入照片和视频到相册、删除已导入的原图、导出回系统相册时需要访问相册。
+        NSPhotoLibraryAddUsageDescription: 把相册里的照片和视频导出回系统相册时需要写入权限。
+        UIFileSharingEnabled: false
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.personal.video.mkv
+            UTTypeDescription: Matroska Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [mkv]
+          - UTTypeIdentifier: com.personal.video.webm
+            UTTypeDescription: WebM Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [webm]
+          - UTTypeIdentifier: com.personal.video.flv
+            UTTypeDescription: Flash Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [flv]
+          - UTTypeIdentifier: com.personal.video.wmv
+            UTTypeDescription: Windows Media Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [wmv]
+          - UTTypeIdentifier: com.personal.video.mts
+            UTTypeDescription: AVCHD Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [mts]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.personal.videoplayer.swiftsample
-        MARKETING_VERSION: "0.1.2"
-        CURRENT_PROJECT_VERSION: "3"
+        PRODUCT_BUNDLE_IDENTIFIER: a.com.personal.videoplayer.swiftsample
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "4"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: NO

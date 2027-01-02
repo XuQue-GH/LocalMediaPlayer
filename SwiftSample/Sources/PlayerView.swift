@@ -30,6 +30,8 @@ final class PlayerViewController: UIViewController {
     private let slider = UISlider()
     private let timeLabel = UILabel()
     private let bottomBar = UIView()
+    private let errorLabel = UILabel()
+    private var statusObservation: NSKeyValueObservation?
 
     init(url: URL, onClose: @escaping () -> Void) {
         self.url = url
@@ -54,6 +56,13 @@ final class PlayerViewController: UIViewController {
             self, selector: #selector(playbackEnded),
             name: .AVPlayerItemDidPlayToEndTime, object: item)
         player = AVPlayer(playerItem: item)
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async {
+                self?.errorLabel.isHidden = false
+                if self?.controlsVisible == false { self?.toggleControls() }
+            }
+        }
 
         // 背景：第二层实时画面 + 模糊，和正式版 1.5.3 同一条路，不碰主画面
         bgLayer = AVPlayerLayer(player: player)
@@ -96,6 +105,8 @@ final class PlayerViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         player.pause()
+        statusObservation?.invalidate()
+        statusObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver); self.timeObserver = nil }
         NotificationCenter.default.removeObserver(self)
     }
@@ -134,6 +145,15 @@ final class PlayerViewController: UIViewController {
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.addSubview(timeLabel)
 
+        errorLabel.text = "这个文件播不了（编码不支持或文件损坏）"
+        errorLabel.textColor = .white
+        errorLabel.font = .systemFont(ofSize: 15, weight: .medium)
+        errorLabel.textAlignment = .center
+        errorLabel.numberOfLines = 0
+        errorLabel.isHidden = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(errorLabel)
+
         NSLayoutConstraint.activate([
             centerButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             centerButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -158,6 +178,11 @@ final class PlayerViewController: UIViewController {
             timeLabel.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
             timeLabel.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
             bottomBar.heightAnchor.constraint(equalToConstant: 36),
+
+            errorLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            errorLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 64),
+            errorLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            errorLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
         ])
     }
 

@@ -29,12 +29,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SwiftSample.app Payload/
-          zip -qry SwiftSample-0.1.2.ipa Payload
-          ls -lh SwiftSample-0.1.2.ipa
+          zip -qry SwiftSample-0.2.0.ipa Payload
+          ls -lh SwiftSample-0.2.0.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: SwiftSample-0.1.2-ipa-${{ matrix.runner }}
-          path: SwiftSample/SwiftSample-0.1.2.ipa
+          name: SwiftSample-0.2.0-ipa-${{ matrix.runner }}
+          path: SwiftSample/SwiftSample-0.2.0.ipa
       - name: 先完成者取消其他通道
         env:
           GH_TOKEN: ${{ github.token }}
