@@ -1,5 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import PhotosUI
+import CoreTransferable
 
 struct Album: Identifiable {
     let id = UUID()
@@ -20,6 +22,10 @@ struct ContentView: View {
     @State private var showImporter = false
     @State private var videos: [ImportedVideo] = []
     @State private var playing: ImportedVideo?
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var importError: String?
+    @State private var importing = false
 
     private let albums: [Album] = [
         Album(name: "电影", count: "128 个视频", colors: [.indigo, .purple], symbol: "film"),
@@ -69,7 +75,11 @@ struct ContentView: View {
                             .font(.headline)
                         ForEach(videos) { video in
                             Button {
-                                playing = video
+                                if ["mp4", "mov", "m4v"].contains(video.url.pathExtension.lowercased()) {
+                                    playing = video
+                                } else {
+                                    importError = "小样没带 VLC 引擎，\(video.url.pathExtension.uppercased()) 播不了，正式版可以。"
+                                }
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "play.circle.fill")
@@ -87,7 +97,7 @@ struct ContentView: View {
                             .buttonStyle(.plain)
                         }
                     } else {
-                        Text("点右上角导入一个 MP4/MOV，就能试 Swift 播放页（UIKit 嵌在 SwiftUI 里）。")
+                        Text("点右上角从文件或相册导入视频，就能试 Swift 播放页。MP4/MOV 能播；MKV/AVI 能导入但小样没带 VLC 引擎，播不了。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -100,8 +110,17 @@ struct ContentView: View {
             .navigationTitle("相册")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button {
-                        showImporter = true
+                    Menu {
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("从文件导入", systemImage: "folder")
+                        }
+                        Button {
+                            showPhotos = true
+                        } label: {
+                            Label("从相册导入", systemImage: "photo.on.rectangle")
+                        }
                     } label: {
                         Image(systemName: "square.and.arrow.down")
                     }
@@ -117,20 +136,82 @@ struct ContentView: View {
             SettingsView()
         }
         .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.movie, .video],
+                      allowedContentTypes: Self.importTypes,
                       allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            for url in urls {
-                if let copied = copyToDocuments(url) {
-                    videos.append(ImportedVideo(url: copied))
+            switch result {
+            case .success(let urls):
+                importing = true
+                Task.detached(priority: .userInitiated) {
+                    var copied: [URL] = []
+                    var failed = 0
+                    for url in urls {
+                        if let dest = Self.copyToDocuments(url) { copied.append(dest) }
+                        else { failed += 1 }
+                    }
+                    await MainActor.run {
+                        videos.append(contentsOf: copied.map { ImportedVideo(url: $0) })
+                        importing = false
+                        if failed > 0 { importError = "\(failed) 个文件没能复制进来，换个位置再试。" }
+                    }
                 }
+            case .failure(let error):
+                importError = error.localizedDescription
             }
+        }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems,
+                      maxSelectionCount: 10, matching: .videos)
+        .onChange(of: photoItems) { items in
+            guard !items.isEmpty else { return }
+            Task { await importFromPhotos(items) }
+        }
+        .alert("提示", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
         }
         .fullScreenCover(item: $playing) { video in
             PlayerView(url: video.url) { playing = nil }
                 .ignoresSafeArea()
         }
+        .overlay {
+            if importing {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("导入中…").font(.footnote)
+                }
+                .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
         .onAppear(perform: loadDocuments)
+    }
+
+    private static var importTypes: [UTType] {
+        var types: [UTType] = [.movie, .video]
+        for ext in ["mkv", "avi", "webm", "ts", "m4v"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        return types
+    }
+
+    private func importFromPhotos(_ items: [PhotosPickerItem]) async {
+        await MainActor.run { importing = true }
+        var failed = 0
+        for item in items {
+            do {
+                if let movie = try await item.loadTransferable(type: MovieFile.self) {
+                    await MainActor.run { videos.append(ImportedVideo(url: movie.url)) }
+                } else { failed += 1 }
+            } catch { failed += 1 }
+        }
+        await MainActor.run {
+            importing = false
+            photoItems = []
+            if failed > 0 { importError = "\(failed) 个视频没能从相册导入。" }
+        }
     }
 
     private func documentsDir() -> URL {
@@ -138,7 +219,7 @@ struct ContentView: View {
     }
 
     private func loadDocuments() {
-        let exts = ["mp4", "mov", "m4v"]
+        let exts = ["mp4", "mov", "m4v", "mkv", "avi", "webm", "ts"]
         let files = (try? FileManager.default.contentsOfDirectory(
             at: documentsDir(), includingPropertiesForKeys: nil)) ?? []
         videos = files
@@ -147,11 +228,15 @@ struct ContentView: View {
             .map { ImportedVideo(url: $0) }
     }
 
-    private func copyToDocuments(_ url: URL) -> URL? {
+    private static func copyToDocuments(_ url: URL) -> URL? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let dest = documentsDir().appendingPathComponent(url.lastPathComponent)
-        try? FileManager.default.removeItem(at: dest)
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var dest = docs.appendingPathComponent(url.lastPathComponent)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            dest = docs.appendingPathComponent(
+                "\(UUID().uuidString.prefix(8))-\(url.lastPathComponent)")
+        }
         do {
             try FileManager.default.copyItem(at: url, to: dest)
             return dest
@@ -171,7 +256,7 @@ struct SettingsView: View {
                     LabeledContent("媒体占用", value: "小样未统计")
                 }
                 Section("关于") {
-                    LabeledContent("版本", value: "0.1.0 (1) Swift 小样")
+                    LabeledContent("版本", value: "0.1.1 (2) Swift 小样")
                     LabeledContent("播放引擎", value: "AVPlayer")
                     LabeledContent("界面", value: "SwiftUI + UIKit 播放页")
                 }
@@ -182,6 +267,26 @@ struct SettingsView: View {
                     Button("完成") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+
+struct MovieFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            var dest = docs.appendingPathComponent(received.file.lastPathComponent)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                dest = docs.appendingPathComponent(
+                    "\(UUID().uuidString.prefix(8))-\(received.file.lastPathComponent)")
+            }
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return MovieFile(url: dest)
         }
     }
 }
