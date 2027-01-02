@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Photos
 import PhotosUI
 import CoreTransferable
@@ -365,18 +366,17 @@ struct PickedFile: Transferable {
         FileRepresentation(contentType: .image) { file in
             SentTransferredFile(file.url)
         } importing: { received in
-            PickedFile(url: try stage(received))
+            PickedFile(url: try stage(received, fallbackExt: "jpg"))
         }
         FileRepresentation(contentType: .movie) { file in
             SentTransferredFile(file.url)
         } importing: { received in
-            PickedFile(url: try stage(received))
+            PickedFile(url: try stage(received, fallbackExt: "mov"))
         }
     }
 
-    private static func stage(_ received: ReceivedTransferredFile) throws -> URL {
-        let ext = received.contentType.preferredFilenameExtension
-            ?? received.file.pathExtension
+    private static func stage(_ received: ReceivedTransferredFile, fallbackExt: String) throws -> URL {
+        let ext = received.file.pathExtension.isEmpty ? fallbackExt : received.file.pathExtension
         let dest = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(UUID().uuidString).\(ext.isEmpty ? "dat" : ext)")
         try FileManager.default.copyItem(at: received.file, to: dest)

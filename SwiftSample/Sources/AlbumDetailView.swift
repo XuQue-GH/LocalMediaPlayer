@@ -41,40 +41,57 @@ struct AlbumDetailView: View {
     private var otherAlbums: [Album] { store.albums.filter { $0.id != albumID } }
 
     var body: some View {
-        Group {
-            if album == nil {
-                VStack(spacing: 10) {
-                    Image(systemName: "trash")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text("这个相册已删除")
-                        .foregroundStyle(.secondary)
-                }
-            } else if items.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.secondary)
-                    Text("空相册")
-                        .font(.headline)
-                    Text("点右上角导入图标，从相册或文件导入视频和图片。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                }
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 6) {
-                        ForEach(items) { item in
-                            cell(item)
-                        }
-                    }
-                    .padding(12)
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var deletedView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "trash")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text("这个相册已删除")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var emptyView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 44))
+                .foregroundStyle(.secondary)
+            Text("空相册")
+                .font(.headline)
+            Text("点右上角导入图标，从相册或文件导入视频和图片。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+        }
+    }
+
+    private var gridView: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(items) { item in
+                    cell(item)
                 }
             }
+            .padding(12)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        Group {
+            if album == nil {
+                deletedView
+            } else if items.isEmpty {
+                emptyView
+            } else {
+                gridView
+            }
+        }
         .background(Color.black)
         .navigationTitle(album?.name ?? "相册")
         .navigationBarTitleDisplayMode(.inline)
