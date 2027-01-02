@@ -5,12 +5,17 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write
 concurrency:
   group: swift-sample
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: 安装 XcodeGen
@@ -28,5 +33,9 @@ jobs:
           ls -lh SwiftSample-0.1.2.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: SwiftSample-0.1.2-ipa
+          name: SwiftSample-0.1.2-ipa-${{ matrix.runner }}
           path: SwiftSample/SwiftSample-0.1.2.ipa
+      - name: 先完成者取消其他通道
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel" || true
